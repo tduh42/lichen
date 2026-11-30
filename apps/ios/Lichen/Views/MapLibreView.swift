@@ -49,6 +49,14 @@ struct MapItem: Equatable, Identifiable {
     var ring: UIColor? = nil
     /// Not a stop of the route shown: faded, so that the route reads only its own nodes.
     var dimmed = false
+    /// What it is called alone, for a stack's reading ("Camille and 1 more: Refuge board").
+    var name = ""
+    /// A node heard in the last 2 h: above the other nodes in a stack (MP-8).
+    var heard = false
+    /// When its position or advert came (s): the most recent on top of a stack.
+    var at: UInt64 = 0
+    /// A stop of the route shown: never in a stack, never covered.
+    var stop = false
 
     var coordinate: CLLocationCoordinate2D { .init(latitude: lat, longitude: lon) }
 }
@@ -110,6 +118,9 @@ struct MapLibreView: UIViewRepresentable {
     var onSelect: ((String) -> Void)?
     /// The route's legs whose chip finds no room on the map (by index): said in the card.
     var onHiddenChips: (([Int]) -> Void)?
+    /// The controls over the map (SOS, the modes, its buttons), in the window: no marker's label
+    /// goes under them (MP-8).
+    var controls: [CGRect] = []
 
     func makeUIView(context: Context) -> MapContainer {
         let map = MLNMapView(frame: .zero, styleURL: style.url)
@@ -125,9 +136,16 @@ struct MapLibreView: UIViewRepresentable {
         map.compassView.accessibilityLabel = String(localized: "Compass: tap to face north")
         map.setCenter(CLLocationCoordinate2D(latitude: 45.0, longitude: 5.5), zoomLevel: 9, animated: false)
         context.coordinator.style = style
+        context.coordinator.map = map
+        // A tap on the map folds a spread stack back (MP-8).
+        let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.mapTapped(_:)))
+        tap.delegate = context.coordinator
+        map.addGestureRecognizer(tap)
         // The route's chips over the map, beside it: VoiceOver reads them (the map lists only
         // its own annotations).
-        return MapContainer(map: map, chips: context.coordinator.chips)
+        let container = MapContainer(map: map, chips: context.coordinator.chips, fold: context.coordinator.fold)
+        context.coordinator.fold.addTarget(context.coordinator, action: #selector(Coordinator.foldTapped), for: .touchUpInside)
+        return container
     }
 
     func updateUIView(_ container: MapContainer, context: Context) {
@@ -197,7 +215,7 @@ struct MapLibreView: UIViewRepresentable {
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
 
-    final class Coordinator: NSObject, MLNMapViewDelegate {
+    final class Coordinator: NSObject, MLNMapViewDelegate, UIGestureRecognizerDelegate {
         var parent: MapLibreView
         var style: MapStyle?
         var recenter = 0
@@ -214,9 +232,29 @@ struct MapLibreView: UIViewRepresentable {
         private var fittedRoute: String?
         let chips = ChipLayer()
         private var hiddenChips: [Int] = []
+        /// Each stack drawn, by its top's id: its members, the top first (MP-8).
+        private var stacks: [String: [String]] = [:]
+        /// The stack spread in place: its members, the top first.
+        private var spread: [String]?
+        private var spreadLines: [MLNPolyline] = []
+        /// At a spread stack's centre: folds it back (VoiceOver, and a tap there).
+        let fold = FoldButton()
+        weak var map: MLNMapView?
+        /// The labels' text size, from the system's (B-ios-35).
+        private var scale: CGFloat = 1
 
         init(parent: MapLibreView) {
             self.parent = parent
+            super.init()
+            NotificationCenter.default.addObserver(self, selector: #selector(textSizeChanged),
+                                                   name: UIContentSizeCategory.didChangeNotification, object: nil)
+        }
+
+        /// The labels drawn again at the new text size.
+        @objc func textSizeChanged() {
+            MainActor.assumeIsolated {
+                if let map { relayout(map) }
+            }
         }
 
         @MainActor
@@ -236,17 +274,248 @@ struct MapLibreView: UIViewRepresentable {
                             || a.item.initials != item.initials || a.item.dark != item.dark || a.item.ring != item.ring
                         a.item = item
                         a.coordinate = item.coordinate
-                        if redraw { a.image = Self.render(item) }
-                        // Faded or back, without drawing it again.
-                        (map.view(for: a) as? ItemAnnotationView)?.show(a)
+                        if redraw {
+                            a.marks = [:]
+                            a.labels = [:]
+                        }
                     }
                 } else {
-                    let a = ItemAnnotation(item: item, image: Self.render(item))
+                    let a = ItemAnnotation(item: item)
+                    // Drawn before it is added: MapLibre sizes its tap search from the views
+                    // it is given (a view empty at first would only be hit at its centre).
+                    draw(a, more: 0, spot: item.label.isEmpty ? nil : .below)
                     annotations[item.id] = a
                     map.addAnnotation(a)
                 }
                 circle(for: item, on: map)
             }
+            relayout(map)
+        }
+
+        // MARK: Markers that overlap (MP-8)
+
+        private static func priority(_ item: MapItem) -> MarkerStacks.Priority {
+            switch item.kind {
+            case .sos: .sos
+            case .me: .me
+            case _ where item.stop: .stop
+            case .peer: .person
+            case .place: .place
+            case .node: item.heard ? .heardNode : .node
+            }
+        }
+
+        /// An annotation as the rule sees it at `p`: its icon (and ring), its label's size; a
+        /// stack's top (`more`) with its "+N" label, and its deck and count, which labels go around.
+        @MainActor
+        private func box(_ a: ItemAnnotation, at p: CGPoint, more: Int = 0) -> MarkerStacks.Marker {
+            let item = a.item
+            let side = item.kind == .me ? MarkerBadge.dot : MarkerBadge.avatar
+            let pad = MarkerBadge.padding(item)
+            var m = MarkerStacks.Marker(id: item.id, priority: Self.priority(item),
+                                        icon: CGRect(x: p.x - side / 2 - pad, y: p.y - side / 2 - pad,
+                                                     width: side + 2 * pad, height: side + 2 * pad),
+                                        label: labelImage(a, more: more)?.size, faded: item.dimmed, at: item.at,
+                                        name: item.name.isEmpty ? item.label : item.name)
+            if more > 0 {
+                let r = side / 2 + MarkerBadge.deckReach
+                m.mark = CGRect(x: p.x - r, y: p.y - r, width: 2 * r, height: 2 * r)
+            }
+            return m
+        }
+
+        /// The controls over the map, in its coordinates: SwiftUI's (`parent.controls`) and
+        /// MapLibre's own (its credits, the compass when it shows).
+        @MainActor
+        private func controls(on map: MLNMapView) -> [CGRect] {
+            var out = parent.controls.map { map.convert($0, from: nil) }
+            for v in [map.attributionButton, map.compassView] as [UIView] where !v.isHidden && v.alpha > 0.01 {
+                out.append(v.convert(v.bounds, to: map))
+            }
+            return out
+        }
+
+        /// The stacks and labels worked out again (the camera stopped, the items changed): the
+        /// tops drawn with their count, the others hidden under them, each label on the first
+        /// free side of its icon or not drawn; a spread stack's members on their ring.
+        @MainActor
+        func relayout(_ map: MLNMapView, animated: Bool = false) {
+            scale = MarkerLabel.scale()
+            let points = annotations.mapValues { map.convert($0.coordinate, toPointTo: map) }
+            if let s = spread, !s.allSatisfy({ annotations[$0] != nil }) { spread = nil }
+            let spreadSet = Set(spread ?? [])
+            let controls = controls(on: map)
+            let groups = MarkerStacks.stacks(annotations.values.filter { !spreadSet.contains($0.item.id) }
+                .map { box($0, at: points[$0.item.id] ?? .zero) })
+            // Each stack's top as drawn: its "+N" label, its deck and count.
+            let drawn = groups.map { g -> MarkerStacks.Marker in
+                guard g.count > 1, let a = annotations[g[0].id] else { return g[0] }
+                return box(a, at: points[a.item.id] ?? .zero, more: g.count - 1)
+            }
+            var spots = MarkerStacks.labels(drawn, controls: controls)
+            // Spread: each member on the ring around the top's place, labelled by the same rule;
+            // one with no free side still shows its label, under it: the spread is where they read.
+            var ring: [String: CGVector] = [:]
+            var centre: CGPoint?
+            if let s = spread, let c = points[s[0]] {
+                centre = c
+                var boxes: [MarkerStacks.Marker] = []
+                for (id, o) in zip(s, MarkerStacks.ring(s.count)) {
+                    guard let a = annotations[id], let p = points[id] else { continue }
+                    let at = CGPoint(x: c.x + o.dx, y: c.y + o.dy)
+                    ring[id] = CGVector(dx: at.x - p.x, dy: at.y - p.y)
+                    boxes.append(box(a, at: at))
+                }
+                let placed = MarkerStacks.labels(boxes, controls: controls)
+                for b in boxes where b.label != nil { spots[b.id] = placed[b.id] ?? .below }
+            }
+            stacks = Dictionary(uniqueKeysWithValues: groups.filter { $0.count > 1 }.map { ($0[0].id, $0.map(\.id)) })
+            let under = Set(groups.flatMap { $0.dropFirst().map(\.id) })
+            for (id, a) in annotations {
+                let members = spreadSet.contains(id) ? nil : stacks[id]
+                a.hidden = under.contains(id)
+                a.offset = ring[id] ?? .zero
+                a.said = members.map(said)
+                draw(a, more: members.map { $0.count - 1 } ?? 0, spot: a.hidden ? nil : spots[id])
+                (map.view(for: a) as? ItemAnnotationView)?.show(a, animated: animated)
+            }
+            drawSpread(map, centre: centre)
+            layoutChips(map)
+        }
+
+        /// What an annotation draws: its icon (with a stack's deck and count) and its label at
+        /// `spot`, each placed from the avatar's centre as the rule placed them.
+        @MainActor
+        private func draw(_ a: ItemAnnotation, more: Int, spot: MarkerStacks.Spot?) {
+            let side = a.item.kind == .me ? MarkerBadge.dot : MarkerBadge.avatar
+            let pad = MarkerBadge.padding(a.item, more: more)
+            a.more = more
+            a.spot = spot
+            a.mark = markImage(a, more: more)
+            a.markRect = CGRect(x: -side / 2 - pad, y: -side / 2 - pad, width: a.mark.size.width, height: a.mark.size.height)
+            a.label = spot.flatMap { _ in labelImage(a, more: more) }
+            a.labelRect = spot.flatMap { box(a, at: .zero, more: more).label(at: $0) } ?? .zero
+        }
+
+        /// A stack as VoiceOver reads it: "Camille and 1 more: Refuge board".
+        private func said(_ members: [String]) -> String {
+            let names = members.compactMap { annotations[$0] }.map { $0.item.name.isEmpty ? $0.item.label : $0.item.name }
+            guard let top = names.first else { return "" }
+            let others = ListFormatter.localizedString(byJoining: Array(names.dropFirst()))
+            return String(localized: "\(top) and \(names.count - 1) more: \(others)")
+        }
+
+        /// Its icon, alone or as a stack's top, drawn once each.
+        @MainActor
+        private func markImage(_ a: ItemAnnotation, more: Int) -> UIImage {
+            if let i = a.marks[more] { return i }
+            let i = Self.render(MarkerBadge(item: a.item, more: more))
+            a.marks[more] = i
+            return i
+        }
+
+        /// Its label (with "+N" on a stack's top) at the text size, drawn once each; nil without one.
+        @MainActor
+        private func labelImage(_ a: ItemAnnotation, more: Int) -> UIImage? {
+            guard !a.item.label.isEmpty else { return nil }
+            let key = "\(more) \(scale)"
+            if let i = a.labels[key] { return i }
+            let i = Self.render(MarkerLabel(item: a.item, more: more, scale: scale))
+            a.labels[key] = i
+            return i
+        }
+
+        /// A thin line in `line` from each spread member to its true place; the fold control at
+        /// the centre.
+        @MainActor
+        private func drawSpread(_ map: MLNMapView, centre: CGPoint?) {
+            map.removeAnnotations(spreadLines)
+            for l in spreadLines { circleColors[ObjectIdentifier(l)] = nil; ellipseWidths[ObjectIdentifier(l)] = nil }
+            spreadLines = []
+            guard let centre, let members = spread else {
+                fold.isHidden = true
+                return
+            }
+            let dark = annotations.values.first?.item.dark ?? false
+            // `line`, as drawn for the map's theme.
+            let colour = dark ? UIColor(red: 0x34 / 255, green: 0x34 / 255, blue: 0x2F / 255, alpha: 1)
+                              : UIColor(red: 0xE2 / 255, green: 0xE2 / 255, blue: 0xDC / 255, alpha: 1)
+            for id in members {
+                guard let a = annotations[id] else { continue }
+                let p = map.convert(a.coordinate, toPointTo: map)
+                var coords = [a.coordinate, map.convert(CGPoint(x: p.x + a.offset.dx, y: p.y + a.offset.dy), toCoordinateFrom: map)]
+                let line = MLNPolyline(coordinates: &coords, count: 2)
+                circleColors[ObjectIdentifier(line)] = colour
+                ellipseWidths[ObjectIdentifier(line)] = 1.5
+                spreadLines.append(line)
+                map.addAnnotation(line)
+            }
+            fold.center = map.convert(centre, to: fold.superview)
+            fold.isHidden = false
+        }
+
+        /// A tap on a stack: zoom to fit its members, or spread them where they are at the same
+        /// place (`MarkerStacks.tap`); a fit that would not zoom in spreads them too.
+        @MainActor
+        private func open(_ members: [String], on map: MLNMapView) {
+            let points = members.compactMap { annotations[$0] }.map { map.convert($0.coordinate, toPointTo: map) }
+            guard let first = points.first else { return }
+            if MarkerStacks.tap(points, zoom: map.zoomLevel) == .zoom {
+                let xs = points.map(\.x), ys = points.map(\.y)
+                let minX = xs.min() ?? first.x, maxX = xs.max() ?? first.x, minY = ys.min() ?? first.y, maxY = ys.max() ?? first.y
+                let i = parent.insets
+                let room = min((map.bounds.width - i.left - i.right) / (maxX - minX + MarkerStacks.icon),
+                               (map.bounds.height - i.top - i.bottom) / (maxY - minY + MarkerStacks.icon))
+                let zoom = min(map.zoomLevel + log2(max(room, 1)), MarkerStacks.samePlaceZoom)
+                if zoom > map.zoomLevel + 0.05 {
+                    let middle = map.convert(CGPoint(x: (minX + maxX) / 2, y: (minY + maxY) / 2), toCoordinateFrom: map)
+                    map.setCenter(middle, zoomLevel: zoom, animated: !UIAccessibility.isReduceMotionEnabled)
+                    return
+                }
+            }
+            spread = members
+            relayout(map, animated: true)
+            UIAccessibility.post(notification: .layoutChanged, argument: annotations[members[0]].flatMap { map.view(for: $0) })
+        }
+
+        /// Folds a spread stack back.
+        @MainActor
+        private func foldSpread(_ map: MLNMapView) {
+            guard spread != nil else { return }
+            spread = nil
+            relayout(map)
+        }
+
+        @objc func mapTapped(_ tap: UITapGestureRecognizer) {
+            MainActor.assumeIsolated {
+                guard let members = spread, let map = tap.view as? MLNMapView else { return }
+                // On a spread member: opened as a tap on its marker does (the map itself picks
+                // annotations at their true place, not on the ring); anywhere else, folded back.
+                let p = tap.location(in: map)
+                if let id = members.first(where: { id in
+                    annotations[id].flatMap { map.view(for: $0) }.map { !$0.isHidden && $0.frame.contains(p) } ?? false
+                }) {
+                    parent.onSelect?(id)
+                    return
+                }
+                foldSpread(map)
+            }
+        }
+
+        @objc func foldTapped() {
+            MainActor.assumeIsolated {
+                guard let map = (fold.superview as? MapContainer)?.map else { return }
+                foldSpread(map)
+            }
+        }
+
+        func gestureRecognizer(_ g: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+            true
+        }
+
+        func mapView(_ mapView: MLNMapView, regionWillChangeAnimated animated: Bool) {
+            // Panning or zooming folds a spread stack back.
+            MainActor.assumeIsolated { foldSpread(mapView) }
         }
 
         @MainActor
@@ -418,7 +687,13 @@ struct MapLibreView: UIViewRepresentable {
         func mapView(_ mapView: MLNMapView, didSelect annotation: MLNAnnotation) {
             MainActor.assumeIsolated {
                 mapView.deselectAnnotation(annotation, animated: false)
-                if let a = annotation as? ItemAnnotation { parent.onSelect?(a.item.id) }
+                guard let a = annotation as? ItemAnnotation else { return }
+                if (spread ?? []).contains(a.item.id) { return }
+                if let members = stacks[a.item.id] {
+                    open(members, on: mapView)
+                } else {
+                    parent.onSelect?(a.item.id)
+                }
             }
         }
 
@@ -427,8 +702,8 @@ struct MapLibreView: UIViewRepresentable {
         }
 
         @MainActor
-        static func render(_ item: MapItem) -> UIImage {
-            let r = ImageRenderer(content: MarkerBadge(item: item))
+        static func render(_ view: some View) -> UIImage {
+            let r = ImageRenderer(content: view)
             r.scale = UIScreen.main.scale
             return r.uiImage ?? UIImage()
         }
@@ -460,7 +735,7 @@ struct MapLibreView: UIViewRepresentable {
             let zoom = mapView.zoomLevel
             MainActor.assumeIsolated {
                 parent.onCamera(bounds, zoom)
-                layoutChips(mapView)
+                relayout(mapView)
             }
         }
     }
@@ -468,62 +743,183 @@ struct MapLibreView: UIViewRepresentable {
 
 final class ItemAnnotation: NSObject, MLNAnnotation {
     var item: MapItem
-    var image: UIImage
     @objc dynamic var coordinate: CLLocationCoordinate2D
+    /// Under another in a stack: not drawn, not read.
+    var hidden = false
+    /// The others in its stack, when it is the top.
+    var more = 0
+    /// Where its label is drawn; nil: not drawn (it gave way, MP-8), still read.
+    var spot: MarkerStacks.Spot?
+    /// Spread: where it sits on the ring, from its own position.
+    var offset = CGVector.zero
+    /// A stack's top: how VoiceOver reads the stack.
+    var said: String?
+    /// What is drawn now: its icon and its label, each placed from the avatar's centre.
+    var mark = UIImage()
+    var markRect = CGRect.zero
+    var label: UIImage?
+    var labelRect = CGRect.zero
+    /// Its icons by count, its labels by count and text size, drawn once each.
+    var marks: [Int: UIImage] = [:]
+    var labels: [String: UIImage] = [:]
 
-    init(item: MapItem, image: UIImage) {
+    init(item: MapItem) {
         self.item = item
-        self.image = image
         coordinate = item.coordinate
     }
 }
 
-/// The rendered badge; the annotation's coordinate is the centre of the avatar (or dot).
+/// The rendered icon and label; the annotation's coordinate is the centre of the avatar (or dot).
 final class ItemAnnotationView: MLNAnnotationView {
-    private let imageView = UIImageView()
+    private let markView = UIImageView()
+    private let labelView = UIImageView()
 
     override init(reuseIdentifier: String?) {
         super.init(reuseIdentifier: reuseIdentifier)
-        addSubview(imageView)
+        addSubview(markView)
+        addSubview(labelView)
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
 
-    func show(_ a: ItemAnnotation) {
-        let size = a.image.size
-        imageView.image = a.image
-        // A marker reads as its label ("Camille, 100 m"): its image is only drawn.
-        isAccessibilityElement = true
-        accessibilityLabel = a.item.kind == .me ? String(localized: "You")
-            : a.item.label.isEmpty ? a.item.initials : a.item.label
+    func show(_ a: ItemAnnotation, animated: Bool = false) {
+        // Under another in a stack (MP-8): neither drawn nor read; the top reads for them all.
+        isHidden = a.hidden
+        // A marker reads as its label ("Camille, 100 m"), drawn or not: its images are only drawn.
+        isAccessibilityElement = !a.hidden
+        if let said = a.said {
+            accessibilityLabel = said
+            accessibilityHint = String(localized: "Shows them")
+        } else {
+            accessibilityLabel = a.item.kind == .me ? String(localized: "You")
+                : a.item.label.isEmpty ? a.item.initials : a.item.label
+            accessibilityHint = nil
+        }
+        // Where its label went, for the UI tests (not read).
+        accessibilityIdentifier = a.spot.map { "marker.\($0.rawValue)" } ?? "marker"
         // Not a stop of the route shown: faded, and said.
         alpha = a.item.dimmed ? 0.35 : 1
         accessibilityValue = a.item.dimmed ? String(localized: "not on this route") : nil
-        imageView.frame = CGRect(origin: .zero, size: size)
-        frame.size = size
-        let anchor = MarkerBadge.padding(a.item) + (a.item.kind == .me ? MarkerBadge.dot / 2 : MarkerBadge.avatar / 2)
-        centerOffset = CGVector(dx: 0, dy: size.height / 2 - anchor)
-        layer.zPosition = switch a.item.kind {
-        case .sos: 3
-        case .place: 2
-        case .me: 1
-        case .peer: 0
-        case .node: -1
+        // The icon and the label in one frame, the avatar's centre on the coordinate.
+        let all = a.label == nil ? a.markRect : a.markRect.union(a.labelRect)
+        markView.image = a.mark
+        markView.frame = a.markRect.offsetBy(dx: -all.minX, dy: -all.minY)
+        labelView.image = a.label
+        labelView.isHidden = a.label == nil
+        labelView.frame = a.labelRect.offsetBy(dx: -all.minX, dy: -all.minY)
+        frame.size = all.size
+        let before = centerOffset
+        centerOffset = CGVector(dx: all.midX + a.offset.dx, dy: all.midY + a.offset.dy)
+        // Spread: a short move from where it was, none under Reduce Motion.
+        if animated && !UIAccessibility.isReduceMotionEnabled && before != centerOffset {
+            transform = CGAffineTransform(translationX: before.dx - centerOffset.dx, y: before.dy - centerOffset.dy)
+            UIView.animate(withDuration: 0.2) { self.transform = .identity }
+        }
+        // An SOS on top, then you, a route's stops, a place, people, nodes; faded ones under all;
+        // a spread stack over everything.
+        if a.offset != .zero {
+            layer.zPosition = 5
+        } else if a.item.dimmed {
+            layer.zPosition = -2
+        } else if a.item.stop && a.item.kind != .sos && a.item.kind != .me {
+            layer.zPosition = 2
+        } else {
+            layer.zPosition = switch a.item.kind {
+            case .sos: 4
+            case .me: 3
+            case .place: 1
+            case .peer: 0
+            case .node: -1
+            }
         }
     }
 }
 
-/// An avatar (or our blue dot) with its label, as in the mockup.
+/// A marker's label, drawn apart from its icon so that it goes on whichever side is free (MP-8);
+/// it grows with the text size, up to 1.3 times (B-ios-35).
+struct MarkerLabel: View {
+    let item: MapItem
+    /// A stack's top: "+N" after the label.
+    var more = 0
+    var scale: CGFloat = 1
+
+    /// The labels' size from the system's text size (caption 2), at most 1.3 times the default.
+    static func scale() -> CGFloat {
+        let traits = UITraitCollection(preferredContentSizeCategory: UIApplication.shared.preferredContentSizeCategory)
+        let size = UIFontMetrics(forTextStyle: .caption2).scaledValue(for: 11, compatibleWith: traits)
+        return min(max(size / 11, 1), 1.3)
+    }
+
+    var body: some View {
+        Text(more > 0 ? "\(item.label) +\(more)" : item.label)
+            .font(.system(size: 11 * scale, weight: .semibold))
+            .foregroundStyle(item.kind == .sos ? .white : Color(hex: item.dark ? 0xF4F4F0 : 0x141413))
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(
+                item.kind == .sos ? Color(hex: 0xDC2626) : Color(hex: item.dark ? 0x1A1A18 : 0xFFFFFF),
+                in: RoundedRectangle(cornerRadius: 6)
+            )
+            .fixedSize()
+    }
+}
+
+/// An avatar (or our blue dot), as in the mockup; its label is drawn apart (`MarkerLabel`).
 struct MarkerBadge: View {
     static let avatar: CGFloat = 32
     static let dot: CGFloat = 22
+    /// How far a stack's deck and count reach past the avatar's edge.
+    static let deckReach: CGFloat = 10
     let item: MapItem
+    /// The others stacked under it: a deck behind it, "+N" on its corner and after its label.
+    var more = 0
 
-    /// Room around the marker: its ring, when it has one.
-    static func padding(_ item: MapItem) -> CGFloat { item.ring == nil ? 2 : 6 }
+    /// Room around the marker: its ring, when it has one; a stack's deck and count.
+    static func padding(_ item: MapItem, more: Int = 0) -> CGFloat { more > 0 ? 12 : item.ring == nil ? 2 : 6 }
 
     var body: some View {
-        VStack(spacing: 4) {
+        icon
+            .background { if more > 0 { deck } }
+            .overlay(alignment: .topTrailing) { if more > 0 { count } }
+            .padding(Self.padding(item, more: more))
+    }
+
+    /// The neutral tokens (`s1`, `tx`, `line`), as drawn for the map's theme: a stack's marks
+    /// are never orange.
+    private var surface: Color { Color(hex: item.dark ? 0x1A1A18 : 0xFFFFFF) }
+    private var ink: Color { Color(hex: item.dark ? 0xF4F4F0 : 0x141413) }
+    private var line: Color { Color(hex: item.dark ? 0x34342F : 0xE2E2DC) }
+
+    private var shape: AnyShape {
+        item.kind == .node ? AnyShape(RoundedRectangle(cornerRadius: 8)) : AnyShape(Circle())
+    }
+
+    /// One or two edges behind the top, like a small deck.
+    private var deck: some View {
+        ZStack {
+            ForEach(Array((1...min(more, 2)).reversed()), id: \.self) { i in
+                shape.fill(surface)
+                    .overlay(shape.stroke(line, lineWidth: 1.5))
+                    .frame(width: Self.avatar, height: Self.avatar)
+                    .offset(x: CGFloat(i) * 4, y: CGFloat(i) * 4)
+            }
+        }
+    }
+
+    /// "+2" on the top's corner.
+    private var count: some View {
+        Text(verbatim: "+\(more)")
+            .font(.system(.caption2, weight: .bold))
+            .foregroundStyle(ink)
+            .padding(.horizontal, 4)
+            .frame(minWidth: 18, minHeight: 18)
+            .background(surface, in: Capsule())
+            .overlay(Capsule().stroke(line, lineWidth: 1))
+            .fixedSize()
+            .offset(x: 9, y: -9)
+    }
+
+    @ViewBuilder private var icon: some View {
             switch item.kind {
             case .me:
                 Circle()
@@ -558,20 +954,6 @@ struct MarkerBadge: View {
                     .background(Color(item.color), in: Circle())
                     .overlay(Circle().stroke(Color(hex: item.dark ? 0x0E0E0D : 0xFFFFFF), lineWidth: 2))
             }
-            if !item.label.isEmpty {
-                Text(item.label)
-                    .font(.system(.caption2, weight: .semibold))
-                    .foregroundStyle(item.kind == .sos ? .white : Color(hex: item.dark ? 0xF4F4F0 : 0x141413))
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(
-                        item.kind == .sos ? Color(hex: 0xDC2626) : Color(hex: item.dark ? 0x1A1A18 : 0xFFFFFF),
-                        in: RoundedRectangle(cornerRadius: 6)
-                    )
-                    .fixedSize()
-            }
-        }
-        .padding(Self.padding(item))
     }
 }
 
@@ -579,7 +961,7 @@ struct MarkerBadge: View {
 final class MapContainer: UIView {
     let map: MLNMapView
 
-    init(map: MLNMapView, chips: ChipLayer) {
+    init(map: MLNMapView, chips: ChipLayer, fold: FoldButton) {
         self.map = map
         super.init(frame: .zero)
         for v in [map, chips] as [UIView] {
@@ -587,6 +969,26 @@ final class MapContainer: UIView {
             v.autoresizingMask = [.flexibleWidth, .flexibleHeight]
             addSubview(v)
         }
+        addSubview(fold)
+    }
+
+    required init?(coder: NSCoder) { fatalError("not used") }
+}
+
+/// At a spread stack's centre (MP-8): a small dot in `line`, a 44 pt target that folds the
+/// stack back; VoiceOver reads it.
+final class FoldButton: UIButton {
+    override init(frame: CGRect) {
+        super.init(frame: CGRect(x: 0, y: 0, width: 44, height: 44))
+        isHidden = true
+        accessibilityLabel = String(localized: "Fold them back")
+        let dot = UIView(frame: CGRect(x: 16, y: 16, width: 12, height: 12))
+        dot.layer.cornerRadius = 6
+        dot.backgroundColor = UIColor { $0.userInterfaceStyle == .dark ? UIColor(white: 0.21, alpha: 1) : UIColor(white: 0.78, alpha: 1) }
+        dot.layer.borderWidth = 2
+        dot.layer.borderColor = UIColor.white.cgColor
+        dot.isUserInteractionEnabled = false
+        addSubview(dot)
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }

@@ -3,7 +3,8 @@
 
 A test named after its scenario is listed under it:
 - FFI: `fn xx_N_…` with `#[test]` in crates/lc-ffi/tests/scenarios_*.rs;
-- iOS: `func testXXN_…` in apps/ios/LichenUITests/*.swift, with its class;
+- iOS: `func testXXN_…` in apps/ios/LichenUITests/*.swift and LichenTests/*.swift (unit tests),
+  with its class;
 - Android: `fun XX_N_…` (or `` fun `XX_N_…` ``) with `@Test` in apps/android/app/src/test/ and
   androidTest/, with its class. A test's `_fr`, `_frDark` and `_dark` variants count with it.
 Tests named otherwise, and lc-core's, are listed in OTHER below. A test named after an id the
@@ -27,7 +28,7 @@ DOC = ROOT / "docs" / "testing.md"
 COMMAND = "python3 -I scripts/testing-coverage.py"
 
 FFI = ROOT / "crates" / "lc-ffi" / "tests"
-IOS = ROOT / "apps" / "ios" / "LichenUITests"
+IOS = [ROOT / "apps" / "ios" / d for d in ("LichenUITests", "LichenTests")]
 ANDROID = [ROOT / "apps" / "android" / "app" / "src" / d for d in ("test", "androidTest")]
 SUITES = ["FFI", "iOS", "Android", "lc-core"]
 
@@ -135,9 +136,10 @@ def collect():
         for name, line, ignored in rust_tests(path):
             if not ignored:
                 named.append((scenario_id(name, re.compile(r"([a-z]{2})_(\d+)_")), Test("FFI", None, name, path, line)))
-    for path in sorted(IOS.glob("*.swift")):
-        for owner, name, line in swift_tests(path):
-            named.append((scenario_id(name, re.compile(r"test([A-Z]{2})(\d+)_")), Test("iOS", owner, name, path, line)))
+    for base in IOS:
+        for path in sorted(base.glob("*.swift")):
+            for owner, name, line in swift_tests(path):
+                named.append((scenario_id(name, re.compile(r"test([A-Z]{2})(\d+)_")), Test("iOS", owner, name, path, line)))
     for base in ANDROID:
         for path in sorted(base.rglob("*.kt")):
             for owner, name, line, ignored in kotlin_tests(path):
