@@ -91,6 +91,38 @@
         }
       }
     },
+    "%@ and %lld more: %@": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ et %#@more@ : %3$@"
+          },
+          "substitutions": {
+            "more": {
+              "argNum": 2,
+              "formatSpecifier": "lld",
+              "variations": {
+                "plural": {
+                  "one": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "%arg autre"
+                    }
+                  },
+                  "other": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "%arg autres"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "%@ asks for the full photo": {
       "localizations": {
         "fr": {
@@ -4677,6 +4709,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Diffusé au groupe : %@ · ≈ %@ s de notre temps d’antenne ; chaque répéteur en ajoute autant"
+          }
+        }
+      }
+    },
+    "Fold them back": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Les regrouper"
           }
         }
       }

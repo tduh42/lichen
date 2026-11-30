@@ -9,7 +9,8 @@
 #                                [--build-only | --no-build] [--core-cached]
 #   --lang fr      the app in French (default English)
 #   --dark         the app in dark mode
-#   --only X       only this class or test (repeatable), e.g. --only DirectChatTests
+#   --only X       only this class or test (repeatable), e.g. --only DirectChatTests; the unit
+#                  tests as LichenTests[/<Class>[/<testMethod>]]; with --shard, the first share runs them
 #   --device D     the simulator (default: $LICHEN_SIMULATOR, else an iPhone, a Pro if there is
 #                  one, on the newest iOS runtime)
 #   --workers N    N clones of it, each running whole test classes (D-12); 1, the default, on the
@@ -45,7 +46,9 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --lang) lang="$2"; shift 2 ;;
     --dark) dark=1; shift ;;
-    --only) only+=("-only-testing:LichenUITests/$2"); shift 2 ;;
+    # LichenTests (the unit tests) as they are, the rest a UI test class or test.
+    --only) case "$2" in LichenTests*) only+=("-only-testing:$2") ;; *) only+=("-only-testing:LichenUITests/$2") ;; esac
+            shift 2 ;;
     --device) device="$2"; shift 2 ;;
     --workers) workers="$2"; shift 2 ;;
     --warm) warm=1; shift ;;
@@ -99,6 +102,8 @@ PY
   [ -n "$classes" ] || { echo "--shard $shard: no test class" >&2; exit 2; }
   echo "Shard $shard: $classes"
   for c in $classes; do only+=("-only-testing:LichenUITests/$c"); done
+  # The unit tests (LichenTests, a few seconds) with the first share.
+  if [ "${shard%%/*}" = 1 ]; then only+=("-only-testing:LichenTests"); fi
 fi
 
 derived=local/dd-uitests

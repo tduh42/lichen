@@ -21,6 +21,8 @@ struct MapScreen: View {
     @State private var showingOffline = false
     /// The route's legs whose chip finds no room on the map: said in its card.
     @State private var hiddenLegs: [Int] = []
+    /// The controls over the map (window coordinates): no marker's label under them (MP-8).
+    @State private var controls: [CGRect] = []
 
     private var locating: Bool { model.mapMode == .locate }
 
@@ -43,21 +45,23 @@ struct MapScreen: View {
                     }, focus: focus, route: route, onSelect: { id in
                         // A node tapped: its route (§16.3).
                         if id.hasPrefix("n:"), let key = Data(hex: String(id.dropFirst(2))) { model.mapRouteTo = key }
-                    }, onHiddenChips: { hiddenLegs = $0 })
+                    }, onHiddenChips: { hiddenLegs = $0 }, controls: controls)
                 }
                 .ignoresSafeArea(edges: .top)
                 VStack(spacing: 8) {
                     topBar
-                    if let pin = model.mapPin { PinBar(pin: pin) }
+                    if let pin = model.mapPin { PinBar(pin: pin).mapControl() }
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 8)
                 if let p = offline.progress {
                     DownloadBanner(done: p.done, total: p.total)
+                        .mapControl()
                         .padding(.top, 64)
                 }
             }
         }
+        .onPreferenceChange(MapControls.self) { controls = $0 }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if !locating {
                 // A node's route takes the foot of the map; our shares otherwise.
@@ -118,10 +122,10 @@ struct MapScreen: View {
     private var topBar: some View {
         HStack(alignment: .top, spacing: 10) {
             SosAndModes(spacing: 10) {
-                sosButton
-                modePicker
+                sosButton.mapControl()
+                modePicker.mapControl()
             }
-            mapButtons
+            mapButtons.mapControl()
         }
         // It grows with the text up to xxxLarge (about 1.3 times), then stops: beyond, the modes
         // broke in the middle of their words and pushed the layers above the screen.
@@ -247,7 +251,8 @@ struct MapScreen: View {
                 initials: initials(name),
                 label: label(p, name: name),
                 color: UIColor(color).resolvedColor(with: traits),
-                dark: dark
+                dark: dark,
+                name: name, at: p.atS
             ))
         }
         if showNodes {
@@ -263,7 +268,8 @@ struct MapScreen: View {
                     color: UIColor(n.kind == .repeater ? Theme.lora : Color(hex: 0xD6D6D0)).resolvedColor(with: traits),
                     dark: dark, symbol: n.kind.symbol,
                     // Heard directly: a ring in its rating's colour (ADR-0049).
-                    ring: n.signal == .none ? nil : UIColor(n.signal.color).resolvedColor(with: traits)
+                    ring: n.signal == .none ? nil : UIColor(n.signal.color).resolvedColor(with: traits),
+                    name: n.name, heard: n.heard(within: NodeFilter.twoHours, now: now), at: n.lastHeardS ?? 0
                 ))
             }
         }
@@ -275,8 +281,11 @@ struct MapScreen: View {
         }
         // A route shown reads only its own nodes: the others fade (us, at its start, stays). An
         // SOS never fades: it stays at full strength over the route.
+        // Its stops are never in a stack, never covered (MP-8).
         if let stops = routeStops {
-            for i in out.indices where !stops.contains(out[i].id) && out[i].kind != .sos { out[i].dimmed = true }
+            for i in out.indices {
+                if stops.contains(out[i].id) { out[i].stop = true } else if out[i].kind != .sos { out[i].dimmed = true }
+            }
         }
         return out
     }
@@ -356,6 +365,20 @@ struct MapScreen: View {
 
 /// The place from a message on the map (ADR-0034): its coordinates, to copy, and a way to put
 /// it away.
+/// The frames of the controls over the map, in the window: the map keeps its markers' labels
+/// from under them (MP-8).
+private struct MapControls: PreferenceKey {
+    static let defaultValue: [CGRect] = []
+    static func reduce(value: inout [CGRect], nextValue: () -> [CGRect]) { value += nextValue() }
+}
+
+private extension View {
+    /// A control over the map: its frame reported (`MapControls`).
+    func mapControl() -> some View {
+        background(GeometryReader { g in Color.clear.preference(key: MapControls.self, value: [g.frame(in: .global)]) })
+    }
+}
+
 private struct PinBar: View {
     let pin: MapPin
     @Environment(AppModel.self) private var model

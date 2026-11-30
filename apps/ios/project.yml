@@ -118,13 +118,32 @@ targets:
         SWIFT_EMIT_LOC_STRINGS: NO
         TEST_TARGET_NAME: Lichen
         "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
+  # Unit tests of the app's pure functions, without the app (no host): the Map's marker stacks
+  # (MP-8). scripts/ui-tests-ios.sh runs them with the UI tests (CI: in the first shard).
+  LichenTests:
+    type: bundle.unit-test
+    platform: iOS
+    configFiles:
+      Debug: Signing.xcconfig
+      Release: Signing.xcconfig
+    sources:
+      - path: LichenTests
+      - path: Lichen/Model/MarkerStacks.swift
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(LICHEN_BUNDLE_ID).tests
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_EMIT_LOC_STRINGS: NO
+        "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
 schemes:
   Lichen:
     build:
       targets:
         Lichen: all
         LichenUITests: [test]
+        LichenTests: [test]
     test:
       targets:
         - LichenUITests
+        - LichenTests
 

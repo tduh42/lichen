@@ -14,6 +14,27 @@ final class LocationTests: LichenUITest {
         app.buttons.matching(NSPredicate(format: "label == %@", name)).firstMatch
     }
 
+    /// A node on the map, by its own marker or a stack that holds it ("hub and 1 more: Refuge
+    /// board", MP-8): a stack's reading has a colon, which no name or label has.
+    private func nodeOnMap(_ name: String) -> XCUIElement {
+        app.buttons.matching(NSPredicate(format: "label == %@ OR (label CONTAINS ':' AND label CONTAINS %@)", name, name)).firstMatch
+    }
+
+    /// A person on the map, by their own marker ("Camille · now") or a stack that holds them.
+    private func personOnMap(_ name: String) -> XCUIElement {
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@ OR (label CONTAINS ':' AND label CONTAINS %@)", name + " ·", name)).firstMatch
+    }
+
+    /// `own`, a marker of its own, brought out of the stack that holds it: the stack tapped (it
+    /// zooms in, or spreads) until the marker shows.
+    private func bringOut(_ own: XCUIElement, holder: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
+        for _ in 0..<3 where !(own.exists && own.isHittable) {
+            if holder.exists && holder.isHittable { holder.tap() }
+            _ = own.waitForExistence(timeout: 4)
+        }
+        XCTAssertTrue(own.exists, "\(own) not brought out of its stack", file: file, line: line)
+    }
+
     /// Flips a switch (its knob, at its trailing end).
     private func flip(_ toggle: XCUIElement) {
         toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
@@ -46,12 +67,14 @@ final class LocationTests: LichenUITest {
         launch(["-tab", "map", "-demoClock", "YES"])
         // Camille's about 70 s into the demo; the map keeps the app busy, and the demo falls
         // behind the wall clock: the waits go by its own clock.
-        waitDemo(marker("Camille"), 150, "no Camille on the map")
+        waitDemo(personOnMap("Camille"), 150, "no Camille on the map")
         XCTAssertTrue(nodeMarker(tr("You")).exists || marker(tr("You")).exists, "we are not on the map")
         // Once the group's keys are out: about 4 minutes into the demo on most runs, 9 when its
         // hub is busy (214 to 544 s, measured in the core over five seeds).
-        waitDemo(marker("Julien"), 550, "no Julien on the map")
+        waitDemo(personOnMap("Julien"), 550, "no Julien on the map")
         keep("mp-positions")
+        // His own marker, out of a stack if he is in one (crest is near his cell).
+        bringOut(marker("Julien"), holder: personOnMap("Julien"))
         XCTAssertTrue(marker("Julien").label.contains("1 km"), "Julien's is not a 1 km cell: \(marker("Julien").label)")
     }
 
@@ -59,17 +82,17 @@ final class LocationTests: LichenUITest {
     /// Map layers, they go.
     func testMP3_NodesLayer() {
         launch(["-tab", "map", "-quietDemo", "YES"])
-        wait(nodeMarker("hub"), 30, "no hub on the map")
-        XCTAssertTrue(nodeMarker("Refuge board").exists, "no room server on the map")
+        wait(nodeOnMap("hub"), 30, "no hub on the map")
+        XCTAssertTrue(nodeOnMap("Refuge board").exists, "no room server on the map")
         button(tr("Map layers")).tap()
         let layer = wait(app.buttons[tr("MeshCore nodes")], 5, "no nodes layer")
         layer.tap()
         // The map redraws its markers on the main thread: seconds on a loaded machine.
-        waitGone(nodeMarker("hub"), 15, "the nodes stayed")
-        XCTAssertFalse(nodeMarker("Refuge board").exists)
+        waitGone(nodeOnMap("hub"), 15, "the nodes stayed")
+        XCTAssertFalse(nodeOnMap("Refuge board").exists)
         button(tr("Map layers")).tap()
         wait(app.buttons[tr("MeshCore nodes")], 5).tap()
-        wait(nodeMarker("hub"), 15, "the nodes did not come back")
+        wait(nodeOnMap("hub"), 15, "the nodes did not come back")
     }
 
     /// Any element read as `text` followed by something ("hub to crest, " then its SNR).
@@ -103,9 +126,12 @@ final class LocationTests: LichenUITest {
         keep("mp-route")
         button(tr("Close the route")).tap()
         waitGone(element(tr("Route to %@", "crest")), 5, "the card stayed")
-        XCTAssertNotEqual(nodeMarker("Refuge board").value as? String, tr("not on this route"), "still faded")
+        // Full again, alone or with the hub in a stack (MP-8).
+        wait(nodeOnMap("Refuge board"), 5, "no board after the route")
+        XCTAssertNotEqual(nodeOnMap("Refuge board").value as? String, tr("not on this route"), "still faded")
         wait(element(tr("Location sharing")), 5, "our shares did not come back")
-        // A node tapped on the map: its route.
+        // A node tapped on the map: its route (out of its stack first, if it is in one).
+        bringOut(nodeMarker("hub"), holder: nodeOnMap("hub"))
         nodeMarker("hub").tap()
         wait(element(tr("Route to %@", "hub")), 10, "a node tapped draws no route")
         button(tr("Close the route")).tap()
@@ -156,7 +182,7 @@ final class LocationTests: LichenUITest {
     /// under Rooms); Heard in 2 h keeps the nodes heard lately; All brings every node back.
     func testMP3_NodeFiltersOnTheMap() {
         launch(["-tab", "map", "-quietDemo", "YES"])
-        for name in ["hub", "Refuge board"] { wait(nodeMarker(name), 30, "no \(name) on the map") }
+        for name in ["hub", "Refuge board"] { wait(nodeOnMap(name), 30, "no \(name) on the map") }
         // The choices, with how many each keeps.
         button(tr("Map layers")).tap()
         let counted = NSPredicate(format: "label MATCHES %@", NSRegularExpression.escapedPattern(for: tr("Repeaters")) + " [0-9]+")
@@ -165,26 +191,26 @@ final class LocationTests: LichenUITest {
         XCTAssertTrue(app.buttons[tr("Heard in 2 h")].exists, "no Heard in 2 h")
         keep("mp-node-filters")
         repeaters.tap()
-        waitGone(nodeMarker("Refuge board"), 15, "the room server stayed under Repeaters")
-        XCTAssertTrue(nodeMarker("hub").exists, "a repeater left")
+        waitGone(nodeOnMap("Refuge board"), 15, "the room server stayed under Repeaters")
+        XCTAssertTrue(nodeOnMap("hub").exists, "a repeater left")
         // The Nodes tab's own filter: everyone still there. Crest's route from its page: under
         // Repeaters, the board stays away; under Rooms, the board comes and the route's stops
         // (crest, hub) stay.
         showCrestsRoute()
-        wait(nodeMarker("crest"), 10, "no crest on its route")
-        XCTAssertFalse(nodeMarker("Refuge board").exists, "the map's filter was not kept")
+        wait(nodeOnMap("crest"), 10, "no crest on its route")
+        XCTAssertFalse(nodeOnMap("Refuge board").exists, "the map's filter was not kept")
         mapFilter("Rooms")
-        wait(nodeMarker("Refuge board"), 15, "no room server under Rooms")
-        XCTAssertTrue(nodeMarker("crest").exists && nodeMarker("hub").exists, "a stop of the route left")
+        wait(nodeOnMap("Refuge board"), 15, "no room server under Rooms")
+        XCTAssertTrue(nodeOnMap("crest").exists && nodeOnMap("hub").exists, "a stop of the route left")
         keep("mp-node-filters-route")
         button(tr("Close the route")).tap()
-        waitGone(nodeMarker("crest"), 15, "crest stayed under Rooms without its route")
-        XCTAssertFalse(nodeMarker("hub").exists, "the hub stayed under Rooms without the route")
+        waitGone(nodeOnMap("crest"), 15, "crest stayed under Rooms without its route")
+        XCTAssertFalse(nodeOnMap("hub").exists, "the hub stayed under Rooms without the route")
         // Heard in 2 h: the nodes heard lately (every placed node of the demo), then All.
         mapFilter("Heard in 2 h")
-        wait(nodeMarker("hub"), 15, "the hub, heard lately, left")
+        wait(nodeOnMap("hub"), 15, "the hub, heard lately, left")
         mapFilter("All")
-        for name in ["hub", "crest", "Refuge board"] { wait(nodeMarker(name), 15, "\(name) did not come back") }
+        for name in ["hub", "crest", "Refuge board"] { wait(nodeOnMap(name), 15, "\(name) did not come back") }
     }
 
     /// MP-3: an SOS is never faded by a route (`-sosdemo2`: Camille's SOS, with her position,
@@ -211,6 +237,61 @@ final class LocationTests: LichenUITest {
         wait(camille, 10, "Camille's SOS is not in the route's view")
         XCTAssertNotEqual(camille.value as? String, tr("not on this route"), "Camille's SOS is faded")
         keep("mp-sos-not-faded")
+    }
+
+    // MARK: MP-8, markers that overlap
+
+    /// A stack on the map, read as its top and the others: "Camille and 1 more: Refuge board".
+    private func stack(_ top: String, _ more: Int, _ others: String) -> XCUIElement {
+        app.buttons.matching(NSPredicate(format: "label == %@", tr("%@ and %lld more: %@", top, more, others))).firstMatch
+    }
+
+    /// MP-8: Camille, sharing her position at the refuge, and the Refuge board 39 m away overlap:
+    /// one stack, read "Camille and 1 more: Refuge board", that a tap spreads in place (they are
+    /// at the same place at street level); spread, each is a target of its own, and the board
+    /// there does what a tap on it does: its route. A tap on the map folds them back.
+    func testMP8_StackThenSpread() {
+        launch(["-tab", "map", "-demoClock", "YES"])
+        let refuge = stack("Camille", 1, "Refuge board")
+        waitDemo(refuge, 240, "no stack of Camille and the board")
+        XCTAssertFalse(marker("Camille").exists, "Camille drawn apart from the stack")
+        // Its label drawn on a free side ("marker.below", ".above"…; "marker" alone: none).
+        XCTAssertNotEqual(refuge.identifier, "marker", "the stack's label gave way")
+        keep("mp-stack")
+        refuge.tap()
+        let camille = marker("Camille"), board = nodeMarker("Refuge board")
+        wait(camille, 5, "the stack did not spread")
+        XCTAssertTrue(board.exists, "the board not in the spread")
+        XCTAssertNotEqual(camille.identifier, "marker", "Camille's label not shown in the spread")
+        XCTAssertNotEqual(board.identifier, "marker", "the board's label not shown in the spread")
+        let a = camille.frame, b = board.frame
+        XCTAssertGreaterThanOrEqual(hypot(a.midX - b.midX, a.minY - b.minY), 44, "spread targets closer than 44 pt: \(a), \(b)")
+        keep("mp-stack-spread")
+        board.tap()
+        wait(element(tr("Route to %@", "Refuge board")), 10, "the board's tap did not draw its route")
+        button(tr("Close the route")).tap()
+        // Folded again: the stack, after a tap on the map.
+        wait(refuge, 10, "the stack did not fold back")
+    }
+
+    /// MP-8: with crest's route shown, the faded Refuge board's label no longer sits under the
+    /// hub's marker: on a free side of its icon, or not drawn while its icon is under the hub's
+    /// (still read); the hub keeps its own.
+    func testMP8_FadedLabelGivesWay() {
+        launch(["-quietDemo", "YES"])
+        tab(.nodes)
+        let crest = app.buttons.matching(NSPredicate(format: "identifier == 'node' AND label BEGINSWITH 'crest'")).firstMatch
+        wait(crest, 30, "no crest").tap()
+        wait(button(tr("Show on the map")), 5).tap()
+        wait(element(tr("Route to %@", "crest")), 10, "no route to crest")
+        pause(3)
+        let hub = nodeMarker("hub"), board = nodeMarker("Refuge board")
+        wait(board, 10, "no board beside the route")
+        XCTAssertEqual(board.value as? String, tr("not on this route"), "the board is not faded")
+        XCTAssertTrue(hub.exists, "no hub")
+        XCTAssertNotEqual(board.identifier, "marker.below", "the faded board's label under the hub: \(board.frame), \(hub.frame)")
+        XCTAssertNotEqual(hub.identifier, "marker", "the hub's label gave way to a faded marker")
+        keep("mp-stack-route")
     }
 
     /// MP-5: Julien's SOS arrives (`-sosdemo`): its alert, without GPS, a beacon; ours, sent by
