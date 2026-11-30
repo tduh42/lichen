@@ -5,6 +5,8 @@ import com.tduhamel.lichen.model.dbText
 import com.tduhamel.lichen.core.SignalRating
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsNode
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.hasText
@@ -35,6 +37,7 @@ import com.tduhamel.lichen.model.search
 import com.tduhamel.lichen.model.searchEstimate
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -49,6 +52,41 @@ import org.robolectric.annotation.Config
 class LocationTest : UiTest() {
     private fun count(t: String, substring: Boolean = false) =
         compose.onAllNodesWithText(t, substring = substring, useUnmergedTree = true).fetchSemanticsNodes().size
+
+    /** The map's markers and stacks, one element each as TalkBack reads them (MP-8). */
+    private fun markers() = compose.onAllNodes(SemanticsMatcher.keyIsDefined(MarkerLabel), useUnmergedTree = true).fetchSemanticsNodes()
+
+    private fun reads(n: SemanticsNode) = n.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().joinToString()
+
+    /** How many of the map's markers read [said] (a marker alone reads its label). */
+    private fun onMap(said: String) = markers().count { reads(it) == said }
+
+    /** How many of the map's markers hold the node or person [name], alone or in a stack. */
+    private fun held(name: String) = markers().count { name in it.config[MarkerNames] }
+
+    /** The marker that reads [said]. */
+    private fun marker(said: String) = markers().singleOrNull { reads(it) == said } ?: error("no marker \"$said\" in ${markers().map(::reads)}")
+
+    /** The label it shows; "" when it gives way. */
+    private fun shownLabel(said: String) = marker(said).config[MarkerLabel]
+
+    /** Where its label shows around it; null when it gives way. */
+    private fun spotOf(said: String) = marker(said).config.getOrNull(MarkerSpot)
+
+    /** The labels the map shows. */
+    private fun mapLabels() = markers().map { it.config[MarkerLabel] }.filter { it.isNotEmpty() }
+
+    /** Taps [name]'s stack, if in one, until it stands alone (zoomed to, then spread). */
+    private fun spreadTo(name: String) = repeat(3) {
+        val stack = markers().firstOrNull { name in it.config[MarkerNames] && it.config[MarkerNames].size > 1 }
+        if (stack != null) tapMarker(reads(stack))
+    }
+
+    /** Taps the marker that reads [said], as a finger would. */
+    private fun tapMarker(said: String) {
+        compose.onNode(SemanticsMatcher.keyIsDefined(MarkerLabel) and SemanticsMatcher.expectValue(SemanticsProperties.ContentDescription, listOf(said))).performClick()
+        compose.waitForIdle()
+    }
 
     /** Simulated time for the demo and for the screen's own clocks (Compose's delays) together. */
     private fun withScreen(seconds: Int) = repeat(seconds) {
@@ -130,9 +168,15 @@ class LocationTest : UiTest() {
         assertTrue("Camille exact: $c", c.radiusM < 70)
         assertTrue("Julien coarse: $j", j.radiusM >= 700)
         // Their markers: Camille's with its age, Julien's with his precision.
-        assertEquals(1, count("Camille · ", substring = true))
-        see("Julien · ±" + str(R.string.km1))
-        assertEquals(1, count("Julien · ", substring = true))
+        // Julien's with his precision; Camille's with its age, once her stack (the refuge's
+        // board, the hub) is spread.
+        assertEquals(1, held("Julien"))
+        assertEquals(mapLabels().toString(), 1, mapLabels().count { it.startsWith("Julien · ±" + str(R.string.km1)) })
+        assertEquals(1, held("Camille"))
+        // Her stack's label, below, would cover our blue dot: it moves rather than hides.
+        assertEquals(mapLabels().toString(), 1, mapLabels().count { it.startsWith("Camille · ") })
+        spreadTo("Camille")
+        assertEquals(markers().map(::reads).toString(), 1, markers().count { reads(it).startsWith("Camille · ") })
     }
 
     /** MP-3: the nodes layer: the repeaters and the room where they advertise, off and on. */
@@ -147,16 +191,16 @@ class LocationTest : UiTest() {
         launch("demo" to true)
         advanceUntil("the radio's nodes", 30) { model.nodes.size >= 5 }
         tab(R.string.tab_map)
-        for (n in listOf("hub", "crest", "Refuge board")) see(n)
+        for (n in listOf("hub", "crest", "Refuge board")) assertEquals(n, 1, held(n))
         // Lucie's advert has no position: not on the map.
-        assertEquals(0, count("Lucie"))
+        assertEquals(0, held("Lucie"))
         // Off, then on again.
         tapDesc(R.string.map_layers)
         tapInDialog(R.string.map_nodes)
-        assertEquals(0, count("hub"))
+        assertEquals(0, held("hub"))
         tapDesc(R.string.map_layers)
         tapInDialog(R.string.map_nodes)
-        see("hub")
+        assertEquals(1, held("hub"))
     }
 
     /** MP-3: the nodes layer's filters, in the layers menu: the Nodes tab's chips with their
@@ -177,7 +221,7 @@ class LocationTest : UiTest() {
         }
         tab(R.string.tab_map)
         fun placed() = model.nodes.filter { it.lat != null && it.lon != null }
-        for (n in placed()) see(n.name)
+        for (n in placed()) assertEquals("${n.name} in ${markers().map(::reads)}", 1, held(n.name))
         fun choose(label: String) {
             tapDesc(R.string.map_layers)
             tapInDialog(label)
@@ -189,33 +233,33 @@ class LocationTest : UiTest() {
         val repeaters = model.nodes.count { it.kind == NodeKind.REPEATER }
         choose("${str(R.string.filter_repeaters)} $repeaters")
         assertEquals(NodeFilter.REPEATERS, model.mapNodeFilter)
-        for (n in placed()) assertEquals(n.name, if (n.kind == NodeKind.REPEATER) 1 else 0, count(n.name))
-        assertEquals(1, count("hub"))
-        assertEquals(0, count("Refuge board"))
+        for (n in placed()) assertEquals("${n.name} in ${markers().map(::reads)}", if (n.kind == NodeKind.REPEATER) 1 else 0, held(n.name))
+        assertEquals(1, held("hub"))
+        assertEquals(0, held("Refuge board"))
         // Apart from the Nodes tab's, which still shows everyone; kept on the way back.
         tab(R.string.tab_nodes)
         text("Lucie").assertIsDisplayed()
         tab(R.string.tab_map)
-        assertEquals(0, count("Refuge board"))
+        assertEquals(0, held("Refuge board"))
         // A route's stops whatever the filter: Rooms, with the crest's route on.
         val crest = model.nodes.first { it.name == "crest" }
         choose("${str(R.string.filter_rooms)} ${model.nodes.count { it.kind == NodeKind.ROOM_SERVER }}")
-        assertEquals(0, count("crest"))
+        assertEquals(0, held("crest"))
         model.mapRouteTo = crest.key.hex()
         compose.waitForIdle()
-        for (n in listOf("hub", "crest", "Refuge board")) assertEquals(n, 1, count(n))
+        for (n in listOf("hub", "crest", "Refuge board")) assertEquals("$n in ${markers().map(::reads)}", 1, held(n))
         tapDesc(R.string.close_route)
-        assertEquals(0, count("hub"))
+        assertEquals(0, held("hub"))
         // Heard in 2 h: the hub, as if last heard 3 h ago, leaves.
         val nowS = wallNow() / 1000
         model.nodes = model.nodes.map { if (it.name == "hub") it.copy(lastHeardS = (nowS - 3 * 3_600).toULong()) else it }
         choose(str(R.string.filter_heard_2h))
-        for (n in placed()) assertEquals(n.name, if (n.heardWithin(nowS, 7_200)) 1 else 0, count(n.name))
-        assertEquals(0, count("hub"))
-        assertTrue(count("crest") == 1)
+        for (n in placed()) assertEquals("${n.name} in ${markers().map(::reads)}", if (n.heardWithin(nowS, 7_200)) 1 else 0, held(n.name))
+        assertEquals(0, held("hub"))
+        assertTrue(held("crest") == 1)
         // All: every node again.
         choose("${str(R.string.filter_all)} ${model.nodes.size}")
-        for (n in placed()) assertEquals(n.name, 1, count(n.name))
+        for (n in placed()) assertEquals("${n.name} in ${markers().map(::reads)}", 1, held(n.name))
     }
 
     /** MP-3: a route shown fades the markers that are not its stops (P-route-dim): with the
@@ -229,10 +273,13 @@ class LocationTest : UiTest() {
     @Config(qualifiers = "+fr")
     fun MP_3_routeFadesTheOthers_fr() = routeFades()
 
-    private fun faded(label: String) = compose.onAllNodes(
-        hasText(label) and SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, str(R.string.not_on_route)),
-        useUnmergedTree = true,
-    ).fetchSemanticsNodes().isNotEmpty()
+    /** The marker that reads [said], or else the stack holding [said] (a stack's members fade
+     * together), is "not on this route". */
+    private fun faded(said: String): Boolean {
+        val m = markers().firstOrNull { reads(it) == said } ?: markers().firstOrNull { said in it.config[MarkerNames] }
+            ?: error("no marker \"$said\" in ${markers().map(::reads)}")
+        return m.config.getOrNull(SemanticsProperties.StateDescription) == str(R.string.not_on_route)
+    }
 
     private fun routeFades() {
         launch("demo" to true)
@@ -247,7 +294,7 @@ class LocationTest : UiTest() {
         tap(R.string.show_on_map)
         assertEquals(crest.key.hex(), model.mapRouteTo)
         // Its stops as they were; the board, not on it, faded but there.
-        assertEquals(1, count("Refuge board"))
+        assertEquals(1, held("Refuge board"))
         assertTrue(faded("Refuge board"))
         assertFalse(faded("hub"))
         assertFalse(faded("crest"))
@@ -255,8 +302,8 @@ class LocationTest : UiTest() {
         tapDesc(R.string.map_layers)
         tapInDialog("${str(R.string.filter_repeaters)} ${model.nodes.count { it.kind == NodeKind.REPEATER }}")
         back()
-        assertEquals(0, count("Refuge board"))
-        assertEquals(1, count("hub"))
+        assertEquals(0, held("Refuge board"))
+        assertEquals(1, held("hub"))
         tapDesc(R.string.map_layers)
         tapInDialog("${str(R.string.filter_all)} ${model.nodes.size}")
         back()
@@ -264,7 +311,7 @@ class LocationTest : UiTest() {
         // Closed: nothing faded.
         tapDesc(R.string.close_route)
         assertNull(model.mapRouteTo)
-        assertEquals(1, count("Refuge board"))
+        assertEquals(1, held("Refuge board"))
         for (n in listOf("hub", "crest", "Refuge board")) assertFalse(n, faded(n))
     }
 
@@ -279,12 +326,12 @@ class LocationTest : UiTest() {
         repeat(3) { if (model.sosAlert != null) tap(R.string.dismiss) }
         tab(R.string.tab_map)
         val sos = "SOS · Camille"
-        assertEquals(1, count(sos))
+        assertEquals(1, onMap(sos))
         advanceUntil("the crest", 30) { model.nodes.any { it.name == "crest" } }
         model.mapRouteTo = model.nodes.first { it.name == "crest" }.key.hex()
         compose.waitForIdle()
         assertTrue(faded("Refuge board"))
-        assertEquals(1, count(sos))
+        assertEquals(1, onMap(sos))
         assertFalse(faded(sos))
     }
 
@@ -320,7 +367,7 @@ class LocationTest : UiTest() {
         assertTrue(hasDesc(str(R.string.leg_said, str(R.string.you), "hub", dbText(route.legs[0].snrDb!!))))
         assertTrue(hasDesc(str(R.string.leg_said, "hub", "crest", str(R.string.not_measured))))
         // The hub tapped on the map: its own route.
-        tap("hub")
+        tapMarker("hub")
         see(str(R.string.route_to, "hub"))
         assertTrue(hasDesc(str(R.string.leg_said, str(R.string.you), "hub", dbText(model.nodeRoute(model.nodes.first { it.name == "hub" }.key)!!.legs[0].snrDb!!))))
         // Closed: the share panel is back.
@@ -330,6 +377,78 @@ class LocationTest : UiTest() {
         // The legend in the layers menu too.
         tapDesc(R.string.map_layers)
         assertTrue(compose.onAllNodes(hasText(str(R.string.legend_note)) and hasAnyAncestor(isPopup())).fetchSemanticsNodes().isNotEmpty())
+    }
+
+    /** MP-8: markers that overlap stack, then spread: Camille, sharing her position at the refuge,
+     * and the Refuge board, 39 m away, are one marker, read "Camille and 1 more: Refuge board"
+     * with "Show them", her label followed by "+1" (when the hub is in the stack too, at the
+     * camera that takes Julien's kilometre in, a tap zooms in first); a tap spreads them, each a
+     * marker of its own; "Refuge board" tapped then shows its route, as a node tapped does. */
+    @Test
+    fun MP_8_markersThatOverlapStack() = stacks()
+
+    @Test
+    @Config(qualifiers = "+fr")
+    fun MP_8_markersThatOverlapStack_fr() = stacks()
+
+    @Test
+    @Config(qualifiers = "+night")
+    fun MP_8_markersThatOverlapStack_dark() = stacks()
+
+    private fun stacks() {
+        launch("demo" to true)
+        val camille = contact("Camille").key.hex()
+        advanceUntil("Camille's position and the board", 300) {
+            model.positions.any { it.from.hex() == camille } && model.nodes.any { it.name == "Refuge board" && it.lat != null }
+        }
+        tab(R.string.tab_map)
+        val board = model.nodes.first { it.name == "Refuge board" }
+        val pair = plural(R.plurals.stack_said, 1, "Camille", 1, "Refuge board")
+        // A bigger stack around them (the hub too, from further out): a tap zooms in to it.
+        repeat(2) {
+            if (onMap(pair) == 0) {
+                val bigger = markers().map(::reads).firstOrNull { it.startsWith("Camille") && it.contains("Refuge board") }
+                if (bigger != null) tapMarker(bigger)
+            }
+        }
+        assertEquals(markers().map(::reads).toString(), 1, onMap(pair))
+        // One element: neither alone; her label with "+1"; what a tap does.
+        assertEquals(0, onMap("Refuge board"))
+        assertEquals(0, markers().count { reads(it).startsWith("Camille · ") })
+        val label = shownLabel(pair)
+        assertTrue(label, label.startsWith("Camille · ") && label.endsWith(" +1"))
+        assertEquals(str(R.string.show_them), marker(pair).config[SemanticsActions.OnClick].label)
+        // Spread: each on its own, Camille with her label.
+        tapMarker(pair)
+        assertEquals(0, onMap(pair))
+        assertEquals(1, onMap("Refuge board"))
+        val her = markers().map(::reads).single { it.startsWith("Camille · ") }
+        assertEquals(her, shownLabel(her))
+        // The board tapped: its route, the stack folded.
+        tapMarker("Refuge board")
+        assertEquals(board.key.hex(), model.mapRouteTo)
+        see(str(R.string.route_to, "Refuge board"))
+        assertEquals(1, onMap("Refuge board"))
+    }
+
+    /** MP-8: a label never covers another marker's icon: with crest's route, the Refuge board's
+     * label, faded, below it would lie under the hub's icon (as it did): it takes another spot
+     * around the board, while the hub and the crest keep theirs below. */
+    @Test
+    fun MP_8_aFadedLabelMovesOutFromUnderTheHub() {
+        launch("demo" to true)
+        advanceUntil("the hub's signal and the crest", 30) {
+            model.nodes.any { it.name == "hub" && it.signal != SignalRating.NONE } && model.nodes.any { it.name == "crest" }
+        }
+        tab(R.string.tab_map)
+        model.mapRouteTo = model.nodes.first { it.name == "crest" }.key.hex()
+        compose.waitForIdle()
+        assertTrue(faded("Refuge board"))
+        assertEquals("Refuge board", shownLabel("Refuge board"))
+        assertNotEquals(LabelSpot.BELOW, spotOf("Refuge board"))
+        assertEquals("hub", shownLabel("hub"))
+        assertEquals(LabelSpot.BELOW, spotOf("hub"))
+        assertEquals("crest", shownLabel("crest"))
     }
 
     /** MP-4: an area of the map to keep offline is offered: Map layers › Download this area,
@@ -344,7 +463,7 @@ class LocationTest : UiTest() {
 
     private fun offlineOffered() {
         launch("demo" to true, "tab" to "map")
-        advanceUntil("the nodes on the map", 30) { has("hub") }
+        advanceUntil("the nodes on the map", 30) { held("hub") == 1 }
         tapDesc(R.string.map_layers)
         val download = compose.onNode(hasText(str(R.string.download_area)) and hasAnyAncestor(isPopup()))
         download.assertIsDisplayed()
@@ -355,7 +474,7 @@ class LocationTest : UiTest() {
         download.performClick()
         compose.waitForIdle()
         assertFalse(has(R.string.offline_note))
-        assertTrue(has("hub"))
+        assertEquals(1, held("hub"))
     }
 
     /** MP-5: our SOS: on, sent to the group, stopped. */

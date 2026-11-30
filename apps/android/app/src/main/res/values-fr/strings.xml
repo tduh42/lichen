@@ -1259,6 +1259,13 @@
     <string name="channel_will_follow">Ta radio le suivra, en sourdine. Tous ceux qui ont ce code le lisent.</string>
     <string name="join_the_channel">Rejoindre le canal</string>
     <string name="not_on_route">pas sur cette route</string>
+    <!-- A stack of markers on the map, as TalkBack reads it (MP-8): "Camille and 1 more: Refuge board". -->
+    <plurals name="stack_said">
+        <item quantity="one">%1$s et %2$d autre : %3$s</item>
+        <item quantity="many">%1$s et %2$d autres : %3$s</item>
+        <item quantity="other">%1$s et %2$d autres : %3$s</item>
+    </plurals>
+    <string name="show_them">Les afficher</string>
     <string name="map_nodes">Nœuds MeshCore</string>
     <string name="room_details">Serveur de salon</string>
     <string name="plain_room_explainer">Un serveur de salon garde les messages de tous ceux qui y sont connectés et les envoie à chacun. Tes messages utilisent le chiffrement de MeshCore jusqu’au salon : le salon et tous ceux qui y sont connectés les lisent.</string>
