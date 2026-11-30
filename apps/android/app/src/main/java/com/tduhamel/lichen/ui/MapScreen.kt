@@ -1,5 +1,7 @@
 package com.tduhamel.lichen.ui
 
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -13,6 +15,8 @@ import com.tduhamel.lichen.model.dbText
 import com.tduhamel.lichen.model.node
 import com.tduhamel.lichen.model.nodeRoute
 import com.tduhamel.lichen.model.heard
+import com.tduhamel.lichen.model.heardWithin
+import com.tduhamel.lichen.model.TWO_HOURS_S
 import com.tduhamel.lichen.model.unhex
 import android.Manifest
 import android.text.format.DateUtils
@@ -239,6 +243,8 @@ private fun PositionsMap(model: AppModel, sos: () -> Unit) {
         }
     }
     val nowS = nowSeconds()
+    // The controls over the map, where they are: marker labels keep clear of them (MP-8).
+    val controls = remember { androidx.compose.runtime.mutableStateMapOf<String, androidx.compose.ui.geometry.Rect>() }
     // A route's stops stay on the map whatever the filter (§16.3).
     val stops = model.mapRouteTo?.let { k -> model.nodeRoute(k.unhex())?.stops?.mapNotNull { it.key?.hex() } }.orEmpty().toSet()
     val route = model.mapRouteTo?.let { mapRoute(model, it) }
@@ -268,12 +274,14 @@ private fun PositionsMap(model: AppModel, sos: () -> Unit) {
                     // A node tapped: its route (§16.3).
                     onTap = { id -> if (id.startsWith("n:")) model.mapRouteTo = id.removePrefix("n:") },
                     onHiddenChips = { hiddenLegs = it },
+                    controls = controls.values.toList(),
                 ) { b, z -> camera = b to z }
             }
             Column(
                 Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.statusBars).padding(horizontal = 16.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+            OverMap(controls, "bar") {
             MapBar(model, sos) {
                 Box {
                     MapIcon(Icons.Outlined.Layers, stringResource(R.string.map_layers), t.tx) { layers = true }
@@ -334,14 +342,15 @@ private fun PositionsMap(model: AppModel, sos: () -> Unit) {
                     }
                 }
             }
-            Box(Modifier.align(Alignment.End)) {
+            }
+            OverMap(controls, "recenter", Modifier.align(Alignment.End)) {
                 MapIcon(Icons.Outlined.MyLocation, stringResource(R.string.show_everyone), t.iroh) { recenter++ }
             }
-            model.mapPin?.let { PinBar(model, it) }
+            model.mapPin?.let { OverMap(controls, "pin") { PinBar(model, it) } }
             }
             // A node's route: its card over the map's foot.
             model.mapRouteTo?.let { key ->
-                Box(Modifier.align(Alignment.BottomCenter)) {
+                OverMap(controls, "route", Modifier.align(Alignment.BottomCenter)) {
                     RouteMapCard(
                         model, key, drawn = (route?.lines?.isNotEmpty() == true),
                         unlabelled = hiddenLegs.mapNotNull { route?.lines?.getOrNull(it) },
@@ -349,10 +358,12 @@ private fun PositionsMap(model: AppModel, sos: () -> Unit) {
                 }
             }
             offline.progress?.let { (done, total) ->
+                DisposableEffect(Unit) { onDispose { controls.remove("offline") } }
                 Row(
                     Modifier
                         .align(Alignment.TopCenter)
                         .padding(top = 96.dp)
+                        .overMap(controls, "offline")
                         .background(t.s1, CircleShape)
                         .padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -565,6 +576,18 @@ private fun PinBar(model: AppModel, pin: com.tduhamel.lichen.model.MapPin) {
     }
 }
 
+/** A control over the map, its place kept in [controls] under [key] while it shows: marker labels
+ * keep clear of it (MP-8). */
+@Composable
+private fun OverMap(controls: MutableMap<String, androidx.compose.ui.geometry.Rect>, key: String, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+    DisposableEffect(key) { onDispose { controls.remove(key) } }
+    Box(modifier.overMap(controls, key)) { content() }
+}
+
+/** [OverMap] for a control that has its own layout. */
+private fun Modifier.overMap(controls: MutableMap<String, androidx.compose.ui.geometry.Rect>, key: String) =
+    onGloballyPositioned { c -> c.boundsInRoot().let { if (controls[key] != it) controls[key] = it } }
+
 /** The markers: the nodes the layer's filter keeps (and a route's stops, whatever it keeps),
  * everyone's last position (SOS first in colour), ours, and a place from a message; with a
  * route drawn ([dim]), all but its stops, us and anyone in SOS faded. */
@@ -580,22 +603,25 @@ private fun mapItems(model: AppModel, showNodes: Boolean, filter: NodeFilter, no
             val color = if (n.kind == com.tduhamel.lichen.core.NodeKind.REPEATER) t.lora.toArgb() else 0xFFD6D6D0.toInt()
             // Heard directly: a thin ring in its rating's colour (ADR-0049).
             val ring = if (n.signal != SignalRating.NONE) signalColor(n.signal).toArgb() else null
-            out += MapItem("n:" + n.key.hex(), MapItem.Kind.NODE, lat, lon, 0.0, initials(n.name), n.name, color, t.dark, ring)
+            out += MapItem(
+                "n:" + n.key.hex(), MapItem.Kind.NODE, lat, lon, 0.0, initials(n.name), n.name, color, t.dark, ring,
+                stop = n.key.hex() in stops, heard = n.heardWithin(nowS, TWO_HOURS_S), atS = n.lastHeardS?.toLong() ?: 0,
+            )
         }
     }
     model.mapPin?.let { pin ->
-        out += MapItem(PLACE_ID, MapItem.Kind.PLACE, pin.lat, pin.lon, 0.0, "", "", t.iroh.toArgb(), t.dark)
+        out += MapItem(PLACE_ID, MapItem.Kind.PLACE, pin.lat, pin.lon, 0.0, "", "", t.iroh.toArgb(), t.dark, name = pin.label)
     }
     for (p in model.positions) {
         val name = model.name(p.from)
         val color = if (p.sos) t.sosBtn else t.marker(p.from)
         out += MapItem(
             p.from.hex(), if (p.sos) MapItem.Kind.SOS else MapItem.Kind.PEER, p.lat, p.lon, p.radiusM,
-            initials(name), label(p, name), color.toArgb(), t.dark,
+            initials(name), label(p, name), color.toArgb(), t.dark, atS = p.atS.toLong(), name = name,
         )
     }
     model.myFix?.let { me ->
-        out += MapItem("me", MapItem.Kind.ME, me.lat, me.lon, me.accuracyM, "", "", t.iroh.toArgb(), t.dark)
+        out += MapItem("me", MapItem.Kind.ME, me.lat, me.lon, me.accuracyM, "", "", t.iroh.toArgb(), t.dark, name = stringResource(R.string.you))
     }
     // A route shown reads only its own nodes: the others fade (us, at its start, stays; so does
     // whoever shares a position under a stop's key). An SOS never fades.

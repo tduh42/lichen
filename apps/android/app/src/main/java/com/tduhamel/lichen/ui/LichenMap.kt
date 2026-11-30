@@ -1,17 +1,20 @@
 package com.tduhamel.lichen.ui
 
-import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.runtime.withFrameNanos
+import android.graphics.PointF
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.layout
@@ -21,17 +24,13 @@ import androidx.compose.ui.text.TextStyle
 import org.maplibre.android.style.layers.Property
 import com.tduhamel.lichen.LichenApplication
 import android.graphics.Bitmap
-import android.graphics.Canvas
-import android.graphics.Paint
-import android.graphics.RectF
-import android.graphics.Typeface
 import android.view.Gravity
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -106,6 +105,14 @@ data class MapItem(
     /** Not a stop of the route shown: faded under it ("not on this route"), so that the route
      * reads only its own nodes. Never an SOS. */
     val dimmed: Boolean = false,
+    /** A stop of the route shown: never in a stack, never covered (MP-8). */
+    val stop: Boolean = false,
+    /** A node heard in the last 2 h: above the other nodes for a stack's top and a label. */
+    val heard: Boolean = false,
+    /** When its position or advert was last heard (unix s): the most recent first among equals. */
+    val atS: Long = 0,
+    /** Its name, as TalkBack reads a stack ("Camille and 1 more: Refuge board"). */
+    val name: String = label,
 ) {
     /** `NODE`: a mesh node (ADR-0041 to ADR-0044); `PLACE`: coordinates from a message (ADR-0034). */
     enum class Kind { ME, PEER, SOS, NODE, PLACE }
@@ -130,14 +137,15 @@ data class MapRoute(val key: String, val lines: List<Line>) {
 }
 
 /** The route's chips where they fit as the camera moves: each on its line, clear of every marker
- * and its label; a line with no room for its chip has none (reported, the card lists it). */
+ * or stack and its label (a spread stack's ring as one); a line with no room for its chip has none
+ * (reported, the card lists it). */
 @Composable
-private fun RouteChips(m: MapLibreMap, route: MapRoute, items: List<MapItem>, moved: androidx.compose.runtime.IntState, hidden: ((List<Int>) -> Unit)?) {
+private fun RouteChips(m: MapLibreMap, route: MapRoute, frame: MarkerFrame?, moved: androidx.compose.runtime.IntState, hidden: ((List<Int>) -> Unit)?) {
     val density = androidx.compose.ui.platform.LocalDensity.current.density
     val measurer = androidx.compose.ui.text.rememberTextMeasurer()
     @Suppress("UNUSED_EXPRESSION") moved.intValue
-    fun screen(lat: Double, lon: Double) = m.projection.toScreenLocation(LatLng(lat, lon)).let { Offset(it.x, it.y) }
-    val boxes = items.map { markerBox(it, screen(it.lat, it.lon), density) }
+    fun screen(lat: Double, lon: Double) = m.projection.toScreenLocation(LatLng(lat.coerceIn(-LAT_MAX, LAT_MAX), lon)).let { Offset(it.x, it.y) }
+    val boxes = frame?.boxes(::screen).orEmpty()
     val spots = route.lines.map { line ->
         val text = measurer.measure(line.chip, TextStyle(fontSize = 12.sp, fontWeight = FontWeight.Bold, fontFeatureSettings = "tnum")).size
         val chip = Size(text.width + 14 * density, text.height + 4 * density)
@@ -171,29 +179,10 @@ internal fun chipSpot(a: Offset, b: Offset, chip: Size, boxes: List<Rect>, margi
     return null
 }
 
-/** The screen area a marker takes around its point: its avatar (and rating ring) and the label
- * under it, as [markerBitmap] draws them. */
-private fun markerBox(item: MapItem, p: Offset, density: Float): Rect {
-    val avatar = (if (item.kind == MapItem.Kind.ME) 22 else 32) * density
-    val labelH = if (item.label.isEmpty()) 0f else 16 * density
-    val gap = if (item.label.isEmpty()) 0f else 4 * density
-    val labelW = if (item.label.isEmpty()) {
-        0f
-    } else {
-        Paint().apply {
-            textSize = 11 * density
-            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-        }.measureText(item.label) + 12 * density
-    }
-    val w = max(avatar + (if (item.ring != null) 12 else 4) * density, labelW)
-    val top = avatar / 2 + (if (item.ring != null) 6 else 3) * density
-    return Rect(p.x - w / 2, p.y - top, p.x + w / 2, p.y + avatar / 2 + gap + labelH)
-}
-
 /** A leg's chip: its SNR in its rating's colour ("not measured" in `tx2`) on the card colour;
  * TalkBack reads the leg ("hub to crest, −3.0 dB"). */
 @Composable
-private fun RouteChip(line: MapRoute.Line, modifier: Modifier = Modifier) {
+internal fun RouteChip(line: MapRoute.Line, modifier: Modifier = Modifier) {
     val t = lichen
     Text(
         line.chip,
@@ -246,13 +235,15 @@ fun LichenMap(
     /** The route's lines (indices) whose chip finds no room on the map, clear of every marker
      * and label: the card lists them. */
     onHiddenChips: ((List<Int>) -> Unit)? = null,
+    /** The controls over the map (in the window, px): marker labels keep clear of them (MP-8). */
+    controls: List<Rect> = emptyList(),
     onCamera: (LatLngBounds, Double) -> Unit,
 ) {
-    // No MapLibre (the JVM UI tests): the markers' labels where the map would be, everything
+    // No MapLibre (the JVM UI tests): the markers where the map would draw them, everything
     // around it as on a phone; and the camera a phone's map reports once it shows them, around
     // them (the area Map layers › Download this area keeps, MP-4).
     if (!LichenApplication.mapsReady) {
-        LaunchedEffect(items.size) {
+        StandInMap(items, overlay, margins, recenter, focus, route, onTap, controls, modifier) {
             if (items.isNotEmpty()) {
                 val pad = 0.01
                 onCamera(
@@ -260,20 +251,6 @@ fun LichenMap(
                     12.0,
                 )
             }
-        }
-        val notOnRoute = stringResource(R.string.not_on_route)
-        Column(modifier.background(lichen.s1)) {
-            for (item in items) {
-                if (item.label.isEmpty()) continue
-                val tap = onTap?.takeIf { item.kind == MapItem.Kind.NODE }
-                Text(
-                    item.label, color = lichen.tx2,
-                    modifier = (if (tap != null) Modifier.clickable { tap(item.id) } else Modifier)
-                        .then(if (item.dimmed) Modifier.alpha(DIMMED).semantics { stateDescription = notOnRoute } else Modifier),
-                )
-            }
-            // The route's chips, as on the map.
-            route?.lines?.forEach { RouteChip(it) }
         }
         return
     }
@@ -285,8 +262,49 @@ fun LichenMap(
     // The listener is set once: it calls the latest.
     val tapNow by rememberUpdatedState(onTap)
     val casingDark = lichen.dark
+    val spreadLine = lichen.line.toArgb()
     var map by remember { mutableStateOf<MapLibreMap?>(null) }
     var loaded by remember { mutableStateOf<Style?>(null) }
+    // The markers as drawn (MP-8), made again when the camera stops, the markers change or a
+    // stack spreads or folds.
+    val metrics = rememberMarkerMetrics()
+    var spread by remember { mutableStateOf<String?>(null) }
+    val idle = remember { mutableIntStateOf(0) }
+    var size by remember { mutableStateOf(IntSize.Zero) }
+    var origin by remember { mutableStateOf(Offset.Zero) }
+    val avoid = controls.map { it.translate(-origin) } + mapCorners(size.width.toFloat(), size.height.toFloat(), metrics.density)
+    val frame = remember(items, spread, idle.intValue, map, loaded, metrics, avoid) {
+        val m = map
+        if (m == null || loaded == null) {
+            null
+        } else {
+            markerFrame(items, metrics, spread, avoid, { lat, lon -> m.projection.toScreenLocation(LatLng(lat.coerceIn(-LAT_MAX, LAT_MAX), lon)).let { Offset(it.x, it.y) } }) { p ->
+                m.projection.fromScreenLocation(PointF(p.x, p.y)).let { it.latitude to it.longitude }
+            }
+        }
+    }
+    val frameNow by rememberUpdatedState(frame)
+    // A stack's members zoomed to: as `fit` frames them, no closer than SAME_PLACE_ZOOM.
+    fun camera(m: MapLibreMap) = object : MarkerCamera {
+        override val zoom get() = m.cameraPosition.zoom
+
+        override fun project(lat: Double, lon: Double) = m.projection.toScreenLocation(LatLng(lat.coerceIn(-LAT_MAX, LAT_MAX), lon)).let { Offset(it.x, it.y) }
+
+        override fun zoomTo(members: List<MapItem>): Boolean {
+            val b = LatLngBounds.Builder()
+            members.forEach { b.include(LatLng(it.lat.coerceIn(-LAT_MAX, LAT_MAX), it.lon)) }
+            val pad = IntArray(4) { (margins[it] * metrics.density).toInt() }
+            val camera = runCatching { m.getCameraForLatLngBounds(b.build(), pad) }.getOrNull() ?: return false
+            val zoom = minOf(camera.zoom, SAME_PLACE_ZOOM)
+            if (zoom <= m.cameraPosition.zoom + 0.05) return false
+            m.animateCamera(CameraUpdateFactory.newCameraPosition(CameraPosition.Builder(camera).zoom(zoom).build()), 600)
+            return true
+        }
+    }
+    val tapMarker by rememberUpdatedState { d: DrawnMarker? ->
+        val m = map
+        if (m != null) spread = markerTap(d, spread, camera(m), metrics, onTap)
+    }
     DisposableEffect(lifecycle) {
         val observer = LifecycleEventObserver { _, e ->
             when (e) {
@@ -305,10 +323,14 @@ fun LichenMap(
             mapView.onDestroy()
         }
     }
-    Box(modifier.clipToBounds()) {
+    Box(
+        modifier.clipToBounds().onSizeChanged { size = it }.onGloballyPositioned { origin = it.positionInRoot() },
+    ) {
         AndroidView({ mapView }, Modifier.fillMaxSize())
         val m = map
-        if (m != null && loaded != null && route != null) RouteChips(m, route, items, moved, onHiddenChips)
+        if (m != null && loaded != null && route != null) RouteChips(m, route, frame, moved, onHiddenChips)
+        // What TalkBack reads of the markers (MapLibre's are not read), where they are drawn.
+        frame?.let { f -> MarkerElements(f, size.width.toFloat(), size.height.toFloat(), touch = false) { tapMarker(it) } }
     }
     LaunchedEffect(Unit) {
         mapView.getMapAsync { m ->
@@ -321,15 +343,19 @@ fun LichenMap(
             m.addOnCameraIdleListener {
                 onCamera(m.projection.visibleRegion.latLngBounds, m.cameraPosition.zoom)
                 moved.intValue++
+                idle.intValue++
             }
             m.addOnCameraMoveListener { moved.intValue++ }
-            // A marker tapped: the item it shows; a node first where markers overlap (only a node
-            // does something when tapped, its route).
+            // Any move folds a spread stack: its ring was laid out for the camera before.
+            m.addOnCameraMoveStartedListener { spread = null }
+            // A tap: on a marker, a stack (zoom or spread), a spread stack's member; anywhere
+            // else, a spread stack folds.
             m.addOnMapClickListener { at ->
-                val ids = m.queryRenderedFeatures(m.projection.toScreenLocation(at), ITEMS, ITEMS_DIMMED).mapNotNull { it.getStringProperty("id") }
-                val id = ids.firstOrNull { it.startsWith("n:") } ?: ids.firstOrNull()
-                if (id != null) tapNow?.invoke(id)
-                id != null
+                val p = m.projection.toScreenLocation(at)
+                val d = frameNow?.hit(Offset(p.x, p.y))
+                if (d == null && spread == null) return@addOnMapClickListener false
+                tapMarker(d)
+                true
             }
             map = m
         }
@@ -342,6 +368,7 @@ fun LichenMap(
             s.addSource(GeoJsonSource(ITEMS))
             s.addSource(GeoJsonSource(ELLIPSES))
             s.addSource(GeoJsonSource(ROUTE))
+            s.addSource(GeoJsonSource(SPREAD))
             s.addLayer(
                 LineLayer(ELLIPSES, ELLIPSES).withProperties(
                     PropertyFactory.lineColor(android.graphics.Color.rgb(0xDC, 0x26, 0x26)),
@@ -393,6 +420,13 @@ fun LichenMap(
                     PropertyFactory.lineDasharray(arrayOf(1.6f, 1.2f)),
                 ).withFilter(Expression.eq(Expression.get("dashed"), Expression.literal(true))),
             )
+            // A spread stack's members: a thin line from each to where it is.
+            s.addLayer(
+                LineLayer(SPREAD, SPREAD).withProperties(
+                    PropertyFactory.lineColor(spreadLine),
+                    PropertyFactory.lineWidth(1.5f),
+                ),
+            )
             s.addLayer(
                 SymbolLayer(ITEMS, ITEMS).withProperties(
                     PropertyFactory.iconImage(Expression.get("icon")),
@@ -404,19 +438,29 @@ fun LichenMap(
             loaded = s
         }
     }
+    // The markers as the frame draws them; a stack spreading moves its members out from its
+    // centre, briefly (not at all with animations removed).
+    val shown = remember { arrayOfNulls<String>(1) }
+    LaunchedEffect(loaded, frame) {
+        val s = loaded ?: return@LaunchedEffect
+        val f = frame ?: return@LaunchedEffect
+        val fresh = f.spread != null && f.spread != shown[0]
+        shown[0] = f.spread
+        if (fresh && animationsOn(context)) {
+            val start = withFrameNanos { it }
+            var t = 0f
+            while (t < 1f) {
+                t = ((withFrameNanos { it } - start) / 1e6f / SPREAD_MS).coerceIn(0f, 1f)
+                putMarkers(s, f, easeOut(t))
+            }
+        } else {
+            putMarkers(s, f, 1f)
+        }
+    }
+    // The stack spread no longer one (its markers moved, or left): nothing spread.
+    LaunchedEffect(frame) { if (spread != null && frame?.spread == null) spread = null }
     LaunchedEffect(loaded, items) {
         val s = loaded ?: return@LaunchedEffect
-        val density = context.resources.displayMetrics.density
-        val markers = items.map { item ->
-            val icon = "marker-${item.hashCode()}"
-            if (s.getImage(icon) == null) s.addImage(icon, markerBitmap(item, density))
-            Feature.fromGeometry(Point.fromLngLat(item.lon, item.lat)).apply {
-                addStringProperty("icon", icon)
-                addStringProperty("id", item.id)
-                addBooleanProperty("dim", item.dimmed)
-                addNumberProperty("z", when (item.kind) { MapItem.Kind.SOS -> 3; MapItem.Kind.PLACE -> 2; MapItem.Kind.ME -> 1; MapItem.Kind.PEER -> 0; MapItem.Kind.NODE -> -1 })
-            }
-        }
         val circles = items.filter { it.radius >= 25 }.map { item ->
             val ring = (0..64).map { i ->
                 val a = i / 64.0 * 2 * Math.PI
@@ -429,7 +473,6 @@ fun LichenMap(
                 addBooleanProperty("dim", item.dimmed)
             }
         }
-        s.getSourceAs<GeoJsonSource>(ITEMS)?.setGeoJson(FeatureCollection.fromFeatures(markers))
         s.getSourceAs<GeoJsonSource>(CIRCLES)?.setGeoJson(FeatureCollection.fromFeatures(circles))
     }
     LaunchedEffect(loaded, route) {
@@ -521,86 +564,36 @@ private fun fit(m: MapLibreMap, all: List<MapItem>, overlay: MapOverlay?, margin
     m.animateCamera(CameraUpdateFactory.newCameraPosition(capped), 600)
 }
 
-/** An avatar (or our blue dot) with its label below; the avatar's centre is the bitmap's. */
-private fun markerBitmap(item: MapItem, density: Float): Bitmap {
-    val avatar = (if (item.kind == MapItem.Kind.ME) 22 else 32) * density
-    val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        textSize = 11 * density
-        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-        color = when {
-            item.kind == MapItem.Kind.SOS -> android.graphics.Color.WHITE
-            item.dark -> 0xFFF4F4F0.toInt()
-            else -> 0xFF141413.toInt()
+/** The frame's markers on the map, a spread stack's members [t] of the way out (0…1). */
+private fun putMarkers(s: Style, f: MarkerFrame, t: Float) {
+    val features = f.drawn.map { d ->
+        val icon = "marker-${d.item.hashCode()}-${d.label.hashCode()}-${d.spot}-${d.more}-${f.metrics.textScale}"
+        if (s.getImage(icon) == null) s.addImage(icon, markerBitmap(d.item, f.metrics, d.label, d.labelAt, d.more))
+        Feature.fromGeometry(Point.fromLngLat(d.item.lon + (d.lon - d.item.lon) * t, d.item.lat + (d.lat - d.item.lat) * t)).apply {
+            addStringProperty("icon", icon)
+            addStringProperty("id", d.item.id)
+            addBooleanProperty("dim", d.item.dimmed)
+            addNumberProperty("z", d.z)
         }
     }
-    val padX = 6 * density
-    val labelH = if (item.label.isEmpty()) 0f else 16 * density
-    val gap = if (item.label.isEmpty()) 0f else 4 * density
-    val labelW = if (item.label.isEmpty()) 0f else labelPaint.measureText(item.label) + 2 * padX
-    // A node's rating ring takes a little more room around it.
-    val w = max(avatar + (if (item.ring != null) 12 else 4) * density, labelW)
-    val h = avatar + 2 * (gap + labelH) + 4 * density
-    val bmp = Bitmap.createBitmap(w.toInt().coerceAtLeast(1), h.toInt().coerceAtLeast(1), Bitmap.Config.ARGB_8888)
-    val c = Canvas(bmp)
-    val cx = bmp.width / 2f
-    val cy = bmp.height / 2f
-    val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = if (item.dark) 0xFF0E0E0D.toInt() else android.graphics.Color.WHITE }
-    val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = item.color }
-    val r = avatar / 2
-    if (item.kind == MapItem.Kind.NODE) {
-        // A node: a rounded square; heard directly, a thin ring in its rating's colour.
-        item.ring?.let { color ->
-            val o2 = r + 4.5f * density
-            c.drawRoundRect(
-                RectF(cx - o2, cy - o2, cx + o2, cy + o2), 11 * density, 11 * density,
-                Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    this.color = color
-                    style = Paint.Style.STROKE
-                    strokeWidth = 2 * density
-                },
-            )
-        }
-        val o = r + 2 * density
-        c.drawRoundRect(RectF(cx - o, cy - o, cx + o, cy + o), 9 * density, 9 * density, ring)
-        c.drawRoundRect(RectF(cx - r, cy - r, cx + r, cy + r), 8 * density, 8 * density, fill)
-    } else {
-        c.drawCircle(cx, cy, r + (if (item.kind == MapItem.Kind.ME) 3 else 2) * density, ring)
-        c.drawCircle(cx, cy, r, fill)
+    val lines = f.drawn.filter { it.spread }.map { d ->
+        Feature.fromGeometry(
+            LineString.fromLngLats(
+                listOf(Point.fromLngLat(d.item.lon + (d.lon - d.item.lon) * t, d.item.lat + (d.lat - d.item.lat) * t), Point.fromLngLat(d.item.lon, d.item.lat)),
+            ),
+        )
     }
-    if (item.kind == MapItem.Kind.PLACE) {
-        // A pin: a white dot in the disc.
-        c.drawCircle(cx, cy, r * 0.32f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = android.graphics.Color.WHITE })
-    } else if (item.kind != MapItem.Kind.ME) {
-        val initials = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            textSize = 12 * density
-            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-            color = 0xFF141413.toInt()
-            textAlign = Paint.Align.CENTER
-        }
-        c.drawText(item.initials, cx, cy - (initials.descent() + initials.ascent()) / 2, initials)
-    }
-    if (item.label.isNotEmpty()) {
-        val top = cy + r + gap
-        val bg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = when {
-                item.kind == MapItem.Kind.SOS -> 0xFFDC2626.toInt()
-                item.dark -> 0xFF1A1A18.toInt()
-                else -> android.graphics.Color.WHITE
-            }
-        }
-        val rect = RectF(cx - labelW / 2, top, cx + labelW / 2, top + labelH)
-        c.drawRoundRect(rect, 6 * density, 6 * density, bg)
-        c.drawText(item.label, rect.left + padX, rect.centerY() - (labelPaint.descent() + labelPaint.ascent()) / 2, labelPaint)
-    }
-    return bmp
+    s.getSourceAs<GeoJsonSource>(ITEMS)?.setGeoJson(FeatureCollection.fromFeatures(features))
+    s.getSourceAs<GeoJsonSource>(SPREAD)?.setGeoJson(FeatureCollection.fromFeatures(lines))
 }
 
 private const val ITEMS = "lichen-items"
 private const val ROUTE = "lichen-route"
 private const val ITEMS_DIMMED = "lichen-items-dimmed"
+private const val SPREAD = "lichen-spread"
 
 /** A marker that is not a stop of the route shown: about a third of its colour (as on iOS). */
-private const val DIMMED = 0.35f
+internal const val DIMMED = 0.35f
 private const val CIRCLES = "lichen-circles"
 private const val ELLIPSES = "lichen-search-ellipses"
 private const val HEAT = "lichen-search-heat"

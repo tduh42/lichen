@@ -1256,6 +1256,12 @@
     <string name="join_the_channel">Join the channel</string>
     <!-- A marker on the map that is not a stop of the route shown (faded). -->
     <string name="not_on_route">not on this route</string>
+    <!-- A stack of markers on the map, as TalkBack reads it (MP-8): "Camille and 1 more: Refuge board". -->
+    <plurals name="stack_said">
+        <item quantity="one">%1$s and %2$d more: %3$s</item>
+        <item quantity="other">%1$s and %2$d more: %3$s</item>
+    </plurals>
+    <string name="show_them">Show them</string>
     <string name="map_nodes">MeshCore nodes</string>
     <string name="room_details">Room server</string>
     <string name="plain_room_explainer">A room server keeps the posts of everyone logged in and sends them to each. Your posts use MeshCore’s own encryption to the room: the room and everyone logged in read them.</string>
