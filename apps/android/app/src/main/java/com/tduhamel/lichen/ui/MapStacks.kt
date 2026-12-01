@@ -59,6 +59,51 @@ internal data class StackMarker(
 /** Where a label goes around its icon, tried in this order. */
 internal enum class LabelSpot { BELOW, ABOVE, RIGHT, LEFT }
 
+/** A leg of the route shown, as drawn on screen from [a] to [b]; [pad], half its stroke plus 1:
+ * labels keep off it where they can (rule.md, Amendment 2). */
+internal data class Segment(val a: Offset, val b: Offset, val pad: Float) {
+    /** Whether the leg, [pad] wide on each side, reaches into [r]. */
+    fun meets(r: Rect): Boolean {
+        if (crosses(r)) return true
+        val corners = listOf(r.topLeft, r.topRight, r.bottomLeft, r.bottomRight)
+        val near = minOf(distance(a, r), distance(b, r), corners.minOf { distance(it, a, b) })
+        return near < pad
+    }
+
+    /** Whether the leg itself passes through [r] (Liang–Barsky). */
+    private fun crosses(r: Rect): Boolean {
+        var t0 = 0f
+        var t1 = 1f
+        val dx = b.x - a.x
+        val dy = b.y - a.y
+        for ((p, q) in listOf(-dx to a.x - r.left, dx to r.right - a.x, -dy to a.y - r.top, dy to r.bottom - a.y)) {
+            if (p == 0f) {
+                if (q < 0f) return false
+            } else {
+                val t = q / p
+                if (p < 0f) t0 = max(t0, t) else t1 = min(t1, t)
+                if (t0 > t1) return false
+            }
+        }
+        return true
+    }
+}
+
+/** From [p] to the nearest point of [r] (0 inside). */
+private fun distance(p: Offset, r: Rect): Float {
+    val dx = max(max(r.left - p.x, 0f), p.x - r.right)
+    val dy = max(max(r.top - p.y, 0f), p.y - r.bottom)
+    return Offset(dx, dy).getDistance()
+}
+
+/** From [p] to the segment [a]–[b]. */
+private fun distance(p: Offset, a: Offset, b: Offset): Float {
+    val ab = b - a
+    val len = ab.x * ab.x + ab.y * ab.y
+    val t = if (len == 0f) 0f else (((p.x - a.x) * ab.x + (p.y - a.y) * ab.y) / len).coerceIn(0f, 1f)
+    return (p - (a + ab * t)).getDistance()
+}
+
 /** A label placed: its spot and its box on screen. */
 internal data class PlacedLabel(val spot: LabelSpot, val rect: Rect)
 
@@ -116,6 +161,7 @@ internal fun layoutStacks(
     gap: Float = 0f,
     deck: Float = 0f,
     avoid: List<Rect> = emptyList(),
+    lines: List<Segment> = emptyList(),
 ): StackLayout {
     val sorted = markers.distinctBy { it.id }.sortedWith(ranked)
     val groups = mutableListOf<MutableList<StackMarker>>()
@@ -147,7 +193,7 @@ internal fun layoutStacks(
             drawn += Drawn(top, top.icon, inRing = false)
         }
     }
-    return StackLayout(groups.map { g -> g.map { it.id } }, placeLabels(drawn, gap, avoid), offsets)
+    return StackLayout(groups.map { g -> g.map { it.id } }, placeLabels(drawn, gap, avoid, lines), offsets)
 }
 
 /** A marker as drawn: [room], its icon's box with what a stack's top adds (its deck, "+N");
@@ -158,10 +204,11 @@ internal class Drawn(val marker: StackMarker, val room: Rect, val inRing: Boolea
  * Labels, from the highest marker drawn (a faded one after every full one). A marker drawn under
  * the icon of one placed before it (under an SOS, you or a stop; a faded one under a full one)
  * shows none. Else its label takes the first of its spots (below, above, right, left) that
- * covers no other marker's icon, no label already placed and none of [avoid] (the map's
- * controls); with none free it gives way, except on a spread ring, where it shows below.
+ * covers no other marker's icon, no label already placed, none of [avoid] (the map's controls)
+ * and none of the route's [lines]; with none, the first that covers none but the lines (a line
+ * never hides a label); with none, it gives way, except on a spread ring, where it shows below.
  */
-internal fun placeLabels(drawn: List<Drawn>, gap: Float, avoid: List<Rect>): Map<String, PlacedLabel> {
+internal fun placeLabels(drawn: List<Drawn>, gap: Float, avoid: List<Rect>, lines: List<Segment> = emptyList()): Map<String, PlacedLabel> {
     val order = drawn.sortedWith(compareBy(labelRank) { it.marker })
     val placed = LinkedHashMap<String, PlacedLabel>()
     order.forEachIndexed { i, d ->
@@ -170,9 +217,10 @@ internal fun placeLabels(drawn: List<Drawn>, gap: Float, avoid: List<Rect>): Map
         if (!d.inRing && order.subList(0, i).any { it.marker.icon.overlaps(m.icon) }) return@forEachIndexed
         val icons = drawn.filter { it.marker.id != m.id }.map { it.room }
         val spots = labelSpots(d.room, size, gap)
-        val free = spots.firstOrNull { s ->
+        val hard = spots.filter { s ->
             icons.none { it.overlaps(s.rect) } && placed.values.none { it.rect.overlaps(s.rect) } && avoid.none { it.overlaps(s.rect) }
         }
+        val free = hard.firstOrNull { s -> lines.none { it.meets(s.rect) } } ?: hard.firstOrNull()
         (free ?: spots.first().takeIf { d.inRing })?.let { placed[m.id] = it }
     }
     return placed

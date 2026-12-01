@@ -273,12 +273,12 @@ fun LichenMap(
     var size by remember { mutableStateOf(IntSize.Zero) }
     var origin by remember { mutableStateOf(Offset.Zero) }
     val avoid = controls.map { it.translate(-origin) } + mapCorners(size.width.toFloat(), size.height.toFloat(), metrics.density)
-    val frame = remember(items, spread, idle.intValue, map, loaded, metrics, avoid) {
+    val frame = remember(items, spread, idle.intValue, map, loaded, metrics, avoid, route) {
         val m = map
         if (m == null || loaded == null) {
             null
         } else {
-            markerFrame(items, metrics, spread, avoid, { lat, lon -> m.projection.toScreenLocation(LatLng(lat.coerceIn(-LAT_MAX, LAT_MAX), lon)).let { Offset(it.x, it.y) } }) { p ->
+            markerFrame(items, metrics, spread, avoid, route, { lat, lon -> m.projection.toScreenLocation(LatLng(lat.coerceIn(-LAT_MAX, LAT_MAX), lon)).let { Offset(it.x, it.y) } }) { p ->
                 m.projection.fromScreenLocation(PointF(p.x, p.y)).let { it.latitude to it.longitude }
             }
         }
@@ -402,7 +402,7 @@ fun LichenMap(
             s.addLayer(
                 LineLayer("$ROUTE-casing", ROUTE).withProperties(
                     PropertyFactory.lineColor(if (casingDark) android.graphics.Color.rgb(0x0E, 0x0E, 0x0D) else android.graphics.Color.WHITE),
-                    PropertyFactory.lineWidth(9f),
+                    PropertyFactory.lineWidth(ROUTE_CASING),
                     PropertyFactory.lineCap(Property.LINE_CAP_ROUND),
                 ),
             )
@@ -590,6 +590,9 @@ private fun putMarkers(s: Style, f: MarkerFrame, t: Float) {
 private const val ITEMS = "lichen-items"
 private const val ROUTE = "lichen-route"
 private const val ITEMS_DIMMED = "lichen-items-dimmed"
+
+/** A route's casing, dp: the width of its legs as drawn (their colour, 5 dp, inside it). */
+internal const val ROUTE_CASING = 9f
 private const val SPREAD = "lichen-spread"
 
 /** A marker that is not a stop of the route shown: about a third of its colour (as on iOS). */
