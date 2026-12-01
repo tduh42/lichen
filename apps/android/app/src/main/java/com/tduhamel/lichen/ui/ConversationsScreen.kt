@@ -452,12 +452,12 @@ private fun ChatRow(
 }
 }
 
-/** "11:20" today, "Yesterday", or a short date. */
+/** "11:20" today, "Yesterday", or a short date (its figures held to their words). */
 fun shortTime(context: android.content.Context, atMs: Long): String = when {
     DateUtils.isToday(atMs) -> DateFormat.getTimeFormat(context).format(Date(atMs))
     DateUtils.isToday(atMs + DateUtils.DAY_IN_MILLIS) ->
         DateUtils.getRelativeTimeSpanString(atMs, System.currentTimeMillis(), DateUtils.DAY_IN_MILLIS).toString()
-    else -> DateFormat.getDateFormat(context).format(Date(atMs))
+    else -> keepUnits(DateFormat.getDateFormat(context).format(Date(atMs)))
 }
 
 /** "Demo radio connected", "No radio connected"…; while a connection still reads the radio,

@@ -1094,8 +1094,8 @@
     <string name="range_24h">24 h</string>
     <string name="range_7d">7 jours</string>
     <string name="signal_now">maintenant %1$s</string>
-    <string name="chart_since_24h">il y a 24 h</string>
-    <string name="chart_since_7d">il y a 7 jours</string>
+    <string name="chart_since_24h">il y a 24\u00A0h</string>
+    <string name="chart_since_7d">il y a 7\u00A0jours</string>
     <plurals name="chart_said">
         <item quantity="one">Graphique du signal : %1$d mesure, maintenant %2$s</item>
         <item quantity="many">Graphique du signal : %1$d mesures, maintenant %2$s</item>
@@ -1156,9 +1156,9 @@
     <string name="heard_not_added">Entendu, pas dans les contacts de la radio</string>
     <string name="never_heard">jamais entendu</string>
     <string name="just_now">à l’instant</string>
-    <string name="minutes_ago">il y a %1$d min</string>
-    <string name="hours_ago">il y a %1$d h</string>
-    <string name="days_ago">il y a %1$d j</string>
+    <string name="minutes_ago">il y a %1$d\u00A0min</string>
+    <string name="hours_ago">il y a %1$d\u00A0h</string>
+    <string name="days_ago">il y a %1$d\u00A0j</string>
     <string name="advertised_position">Position annoncée</string>
     <string name="no_path">Aucun chemin connu</string>
     <string name="hops_direct">direct</string>

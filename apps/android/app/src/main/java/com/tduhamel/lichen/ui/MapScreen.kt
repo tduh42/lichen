@@ -135,11 +135,20 @@ fun nominal(radius: Double): String? = when {
 
 /** "now", "3 min ago". */
 @Composable
-fun ago(unixS: ULong): String {
+fun ago(unixS: ULong): String = agoText(unixS, stringResource(R.string.now))
+
+/** [ago] at [nowMs], [now] for under a minute. */
+fun agoText(unixS: ULong, now: String, nowMs: Long = System.currentTimeMillis()): String {
     val ms = unixS.toLong() * 1000
-    if (System.currentTimeMillis() - ms < 60_000) return stringResource(R.string.now)
-    return DateUtils.getRelativeTimeSpanString(ms, System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS).toString()
+    if (nowMs - ms < 60_000) return now
+    return keepUnits(DateUtils.getRelativeTimeSpanString(ms, nowMs, DateUtils.MINUTE_IN_MILLIS).toString())
 }
+
+/** A figure and the word after it held together ("2 minutes ago", "il y a 3 heures", "21 nov."):
+ * the system's formatters put a plain space there, where a line can break (P-fr-min). */
+fun keepUnits(s: String): String = s.replace(FIGURE_THEN_WORD, "\u00A0")
+
+private val FIGURE_THEN_WORD = Regex("""(?<=\d)[ \u2009](?=\p{L})""")
 
 /** The Map tab, in one of its two modes: everyone's positions, or Locate (the radio search,
  * §11). Its SOS button is there in both. */
