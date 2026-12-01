@@ -59,8 +59,11 @@ class MapStacksTest {
         marker("P", 3, 104f, 100f),
     )
 
-    private fun layout(markers: List<StackMarker>, spread: String? = null, avoid: List<Rect> = emptyList()) =
-        layoutStacks(markers, { SUFFIX }, spread, target = 48f, gap = GAP, avoid = avoid)
+    private fun layout(markers: List<StackMarker>, spread: String? = null, avoid: List<Rect> = emptyList(), lines: List<Segment> = emptyList()) =
+        layoutStacks(markers, { SUFFIX }, spread, target = 48f, gap = GAP, avoid = avoid, lines = lines)
+
+    /** A leg from (x1, y1) to (x2, y2), with no stroke: widened by 1. */
+    private fun leg(x1: Float, y1: Float, x2: Float, y2: Float) = Segment(Offset(x1, y1), Offset(x2, y2), 1f)
 
     private fun stacks(markers: List<StackMarker>) = layout(markers).stacks
 
@@ -148,6 +151,55 @@ class MapStacksTest {
         assertEquals(LabelSpot.LEFT, layout(one, avoid = band + Rect(115f, 0f, 400f, 200f)).labels["A"]?.spot)
         // Nowhere: it gives way.
         assertEquals(emptySet<String>(), layout(one, avoid = band + Rect(115f, 0f, 400f, 200f) + Rect(0f, 0f, 85f, 200f)).labelled)
+    }
+
+    /** F11: a route's leg under where the label would go. */
+    private val f11 = listOf(marker("A", 3, 100f, 100f)) to listOf(leg(0f, 130f, 200f, 130f))
+
+    /** F12: legs across every spot. */
+    private val f12 = listOf(marker("A", 3, 100f, 100f)) to listOf(
+        leg(0f, 130f, 200f, 130f),
+        leg(0f, 70f, 200f, 70f),
+        leg(50f, 0f, 50f, 200f),
+        leg(150f, 0f, 150f, 200f),
+    )
+
+    /** F13: below crosses the leg, above is under N's icon. */
+    private val f13 = listOf(marker("A", 3, 100f, 100f), marker("N", 1, 100f, 55f)) to listOf(leg(0f, 130f, 200f, 130f))
+
+    private fun spot(f: Pair<List<StackMarker>, List<Segment>>, id: String) = layout(f.first, lines = f.second).labels[id]?.spot
+
+    /** F11. */
+    @Test
+    fun MP_8_aLabelKeepsOffTheRoutesLine() {
+        assertEquals(LabelSpot.ABOVE, spot(f11, "A"))
+    }
+
+    /** F12. */
+    @Test
+    fun MP_8_aLabelNeverHidesBecauseOfALine() {
+        // Every spot crosses a line: the first spot free of everything else, below.
+        assertEquals(LabelSpot.BELOW, spot(f12, "A"))
+    }
+
+    /** F13. */
+    @Test
+    fun MP_8_aLineCountsAfterTheIconsInTheSameSpotOrder() {
+        assertEquals(LabelSpot.RIGHT, spot(f13, "A"))
+        assertEquals(LabelSpot.ABOVE, spot(f13, "N"))
+    }
+
+    /** F14. */
+    @Test
+    fun MP_8_theOrderOfMarkersAndLegsDoesNotChangeTheLabels() {
+        for (f in listOf(f11, f12, f13)) {
+            val expected = layout(f.first, lines = f.second).labels
+            for (seed in listOf(3L, 5L, 9L)) {
+                val r = java.util.Random(seed)
+                assertEquals(expected, layout(f.first.reversed(), lines = f.second.reversed()).labels)
+                assertEquals(expected, layout(f.first.shuffled(r), lines = f.second.shuffled(r)).labels)
+            }
+        }
     }
 
     /** F7. */

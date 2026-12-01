@@ -431,9 +431,10 @@ class LocationTest : UiTest() {
         assertEquals(1, onMap("Refuge board"))
     }
 
-    /** MP-8: a label never covers another marker's icon: with crest's route, the Refuge board's
-     * label, faded, below it would lie under the hub's icon (as it did): it takes another spot
-     * around the board, while the hub and the crest keep theirs below. */
+    /** MP-8: a label never covers another marker's icon, and keeps off the route's lines: with
+     * crest's route, the Refuge board's label, faded, below it would lie under the hub's icon (as
+     * it did), and above it the hub-to-crest leg crossed it (Amendment 2): it takes a spot clear
+     * of both. The hub and the crest keep theirs, off that leg too. */
     @Test
     fun MP_8_aFadedLabelMovesOutFromUnderTheHub() {
         launch("demo" to true)
@@ -447,8 +448,19 @@ class LocationTest : UiTest() {
         assertEquals("Refuge board", shownLabel("Refuge board"))
         assertNotEquals(LabelSpot.BELOW, spotOf("Refuge board"))
         assertEquals("hub", shownLabel("hub"))
-        assertEquals(LabelSpot.BELOW, spotOf("hub"))
         assertEquals("crest", shownLabel("crest"))
+        // Each off the hub-to-crest leg as drawn (its casing, 9 dp, and 1 more on each side).
+        val hub = marker("hub").config[MarkerPlace].at
+        val crest = marker("crest").config[MarkerPlace].at
+        val pad = (ROUTE_CASING / 2 + 1) * context.resources.displayMetrics.density
+        for (name in listOf("Refuge board", "hub", "crest")) {
+            val label = marker(name).config[MarkerPlace].label!!
+            val crosses = (0..200).any { i ->
+                val p = hub + (crest - hub) * (i / 200f)
+                p.x > label.left - pad && p.x < label.right + pad && p.y > label.top - pad && p.y < label.bottom + pad
+            }
+            assertFalse("$name's label $label on the leg from $hub to $crest", crosses)
+        }
     }
 
     /** MP-4: an area of the map to keep offline is offered: Map layers › Download this area,

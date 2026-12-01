@@ -176,10 +176,14 @@ internal fun markerFrame(
     metrics: MarkerMetrics,
     spread: String?,
     avoid: List<Rect>,
+    route: MapRoute?,
     project: (Double, Double) -> Offset,
     unproject: (Offset) -> Pair<Double, Double>,
 ): MarkerFrame {
     val points = items.associate { it.id to project(it.lat, it.lon) }
+    // The route's legs as drawn, its casing's width: labels keep off them where they can.
+    val pad = (ROUTE_CASING / 2 + 1) * metrics.density
+    val lines = route?.lines.orEmpty().map { Segment(project(it.from.first, it.from.second), project(it.to.first, it.to.second), pad) }
     val byId = items.associateBy { it.id }
     val markers = items.map {
         val p = points.getValue(it.id)
@@ -191,6 +195,7 @@ internal fun markerFrame(
     // A stack's label takes " +N" more; labels below start where the icon's box ends, as drawn.
     val layout = layoutStacks(
         markers, { n -> metrics.labelWidth(" +$n") - 2 * metrics.padX }, spread, metrics.target, gap = 0f, deck = metrics.deck, avoid = avoid,
+        lines = lines,
     )
     val n = layout.groups.size
     val out = mutableListOf<DrawnMarker>()
@@ -265,6 +270,13 @@ internal var SemanticsPropertyReceiver.markerLabel by MarkerLabel
 internal val MarkerNames = SemanticsPropertyKey<List<String>>("MarkerNames")
 internal var SemanticsPropertyReceiver.markerNames by MarkerNames
 
+/** Where a map marker is drawn, in the map's pixels, for the tests: its icon's centre and its
+ * label's box (none when it gives way). */
+internal data class MarkerGeometry(val at: Offset, val label: Rect?)
+
+internal val MarkerPlace = SemanticsPropertyKey<MarkerGeometry>("MarkerPlace")
+internal var SemanticsPropertyReceiver.markerPlace by MarkerPlace
+
 /** Where a map marker's label shows around it, for the tests (absent when it gives way). */
 internal val MarkerSpot = SemanticsPropertyKey<LabelSpot>("MarkerSpot")
 internal var SemanticsPropertyReceiver.markerSpot by MarkerSpot
@@ -305,6 +317,7 @@ internal fun MarkerElements(frame: MarkerFrame, width: Float, height: Float, tou
                     markerLabel = d.label.orEmpty()
                     markerNames = d.members.map { it.name }
                     d.spot?.let { markerSpot = it }
+                    markerPlace = MarkerGeometry(d.at, d.labelAt?.translate(d.at))
                     if (d.item.dimmed) stateDescription = notOnRoute
                     if (acts && !touch) {
                         role = Role.Button
@@ -444,8 +457,8 @@ internal fun StandInMap(
             spread = null
         }
         val avoid = controls.map { it.translate(-origin) } + mapCorners(w, h, density)
-        val frame = remember(items, camera, spread, w, h, metrics, avoid) {
-            markerFrame(items, metrics, spread, avoid, { lat, lon -> camera.project(lat, lon, w, h, density) }) { camera.unproject(it, w, h, density) }
+        val frame = remember(items, camera, spread, w, h, metrics, avoid, route) {
+            markerFrame(items, metrics, spread, avoid, route, { lat, lon -> camera.project(lat, lon, w, h, density) }) { camera.unproject(it, w, h, density) }
         }
         val ops = object : MarkerCamera {
             override val zoom get() = camera.zoom
