@@ -1090,8 +1090,8 @@
     <string name="range_24h">24 h</string>
     <string name="range_7d">7 days</string>
     <string name="signal_now">now %1$s</string>
-    <string name="chart_since_24h">24 h ago</string>
-    <string name="chart_since_7d">7 days ago</string>
+    <string name="chart_since_24h">24\u00A0h ago</string>
+    <string name="chart_since_7d">7\u00A0days ago</string>
     <plurals name="chart_said">
         <item quantity="one">Signal chart: %1$d reading, now %2$s</item>
         <item quantity="other">Signal chart: %1$d readings, now %2$s</item>
@@ -1154,9 +1154,9 @@
     <string name="heard_not_added">Heard, not in the radio’s contacts</string>
     <string name="never_heard">never heard</string>
     <string name="just_now">just now</string>
-    <string name="minutes_ago">%1$d min ago</string>
-    <string name="hours_ago">%1$d h ago</string>
-    <string name="days_ago">%1$d d ago</string>
+    <string name="minutes_ago">%1$d\u00A0min ago</string>
+    <string name="hours_ago">%1$d\u00A0h ago</string>
+    <string name="days_ago">%1$d\u00A0d ago</string>
     <string name="advertised_position">Advertised position</string>
     <string name="no_path">No path known</string>
     <string name="hops_direct">direct</string>

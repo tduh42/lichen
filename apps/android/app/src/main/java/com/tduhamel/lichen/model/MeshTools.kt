@@ -242,10 +242,12 @@ fun AppModel.channelQr(id: ByteArray): String? = runCatching { core.channelQr(id
 fun AppModel.parseChannelQr(text: String): ChannelCode? = runCatching { core.parseChannelQr(text) }.getOrNull()
 
 /** "5 min ago", from a Unix time in seconds. */
-fun AppModel.heard(unixS: ULong?): String {
-    val res = app.resources
+fun AppModel.heard(unixS: ULong?): String = heardText(app.resources, unixS, wallNow() / 1000)
+
+/** [AppModel.heard] at [nowS]. */
+fun heardText(res: android.content.res.Resources, unixS: ULong?, nowS: Long): String {
     if (unixS == null) return res.getString(R.string.never_heard)
-    val ago = wallNow() / 1000 - unixS.toLong()
+    val ago = nowS - unixS.toLong()
     return when {
         ago < 60 -> res.getString(R.string.just_now)
         ago < 3_600 -> res.getString(R.string.minutes_ago, ago / 60)
