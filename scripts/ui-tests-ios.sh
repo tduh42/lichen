@@ -179,9 +179,11 @@ started=$(date +%s)
 set +e
 if [ -n "${GITHUB_ACTIONS:-}" ]; then
   # What uses the runner's CPU, a sample a minute (summed up below): the demo runs slower than
-  # the wall clock when the runner is short of it.
+  # the wall clock when the runner is short of it. With its memory: free and swapped, to tell
+  # what stalls it (2026-11-30: no sample for up to 4 min, kernel_task busy).
   (while sleep 60; do
      echo "== $(date +%H:%M:%S)"
+     echo "memory free $(memory_pressure -Q 2>/dev/null | awk '/percentage/ {print $NF}'), swap used $(sysctl -n vm.swapusage | awk '{print $6}')"
      top -l 2 -s 2 -n 12 -o cpu -stats cpu,command | awk '/^%CPU/{n++; next} n==2'
    done) > "${result%.xcresult}.top.log" 2>&1 &
   sampler=$!
@@ -203,6 +205,13 @@ if [ -n "${GITHUB_ACTIONS:-}" ]; then
   echo "Time per class (s, retries included; the first class also holds the simulator's preparation):"
   sed -nE "s/^Test Case '-\[LichenUITests\.([A-Za-z0-9_]+) [^]]+\]' (passed|failed|skipped) \(([0-9.]+) seconds\).*/\1 \3/p" \
     "${result%.xcresult}.log" | awk '{s[$1] += $2} END {for (c in s) printf "%7.0f  %s\n", s[c], c}' | sort -rn || true
+  # A sample more than 90 s after the one before: the runner stalled (even `top` waited). A test
+  # that failed then failed with it: a UI query timed out, the app could not be terminated.
+  echo "The runner stalled (no sample for more than 90 s):"
+  awk '/^== / {split($2, t, ":"); s = t[1] * 3600 + t[2] * 60 + t[3];
+                if (last != "" && s - prev > 90) {printf "  %s to %s (%d s)\n", last, $2, s - prev; n++}
+                prev = s; last = $2}
+       END {if (!n) print "  never"}' "${result%.xcresult}.top.log" || true
   echo "CPU, mean per process over $(grep -c '^==' "${result%.xcresult}.top.log") samples (% of one core):"
   awk '/^==/{n++; next} NF>=2 && $1 ~ /^[0-9.]+$/ {c=$2; for (i=3;i<=NF;i++) c=c" "$i; s[c]+=$1}
        END {for (c in s) printf "%7.1f  %s\n", s[c]/(n?n:1), c}' "${result%.xcresult}.top.log" | sort -rn | head -12 || true

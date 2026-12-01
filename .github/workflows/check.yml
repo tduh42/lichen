@@ -145,8 +145,10 @@ jobs:
     # A runner's expected 35 min (2026-11-22): the build 5 to 9 min with the Rust cache, the
     # simulator's first boot 2 to 3 min, xcodebuild's start 3 to 4 min, the share 18 to 21 min
     # (scripts/ui-tests-ios.sh's times), the French pass in the fifth's. Without the cache the
-    # core takes 15 to 20 min more, so the limit leaves room for that.
-    timeout-minutes: 75
+    # core takes 15 to 20 min more, so the limit leaves room for that. By 2026-12-01 a shard took
+    # 40 to 55 min, and a slow runner ran its tests two to three times slower: it passed 75 min
+    # with every test passing so far, and the whole shard had to run again.
+    timeout-minutes: 90
     # docs/testing.md: every scenario the iOS suite covers, in English, its test classes shared
     # out over five runners of one simulator each (scripts/ui-tests-ios.sh --shard; the free plan
     # runs five macOS jobs at once). Clones of the simulator on one runner (3 CPUs, 7 GB) ran each

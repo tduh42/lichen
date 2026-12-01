@@ -4,8 +4,9 @@ import XCTest
 /// of the demo network: Messages, a conversation, a group, the map, Locate, the Nodes tab, a
 /// node's page, Settings and Radio settings.
 /// Contrast, element labels, hit regions, Dynamic Type, clipped text and traits.
-final class AccessibilityAuditTests: XCTestCase {
+final class AccessibilityAuditTests: RunnerTestCase {
     override func setUp() {
+        super.setUp()
         continueAfterFailure = true
         FreshSimulator.prepareOnce(self)
     }
@@ -85,8 +86,19 @@ final class AccessibilityAuditTests: XCTestCase {
 
     private func performAudit(_ app: XCUIApplication, _ screen: String, squeezedBelow: CGFloat?,
                               _ navigationBar: CGRect, _ tabBar: CGRect, _ statusBar: CGRect) throws {
-        try app.performAccessibilityAudit(for: .all) { issue in
-            guard let element = issue.element else { return true }
+        // At the largest text, everything but contrast: the colours are those of the default
+        // size, whose audit of the same screen checks them, and the contrast check walks every
+        // element of the screen's whole length, scrolled into view, pixel by pixel: Radio
+        // settings at this size outran the test's 10 minutes on CI (2026-11-30, testmanagerd
+        // in AXAuditContrastDetectionManager for 8 min; 103 s in the runs that passed).
+        let largeText = app.launchArguments.contains(Self.largeText[1])
+        try app.performAccessibilityAudit(for: largeText ? XCUIAccessibilityAuditType.all.subtracting(.contrast) : .all) { issue in
+            // An element gone by the time its issue is read cannot be placed, and reading its
+            // frame fails the test on the lookup ("No matches found for Descendant with identity
+            // binding"), not on accessibility: the Locate screen redraws its estimate every
+            // second, and a stalled runner's audit outlived it (CI, 2026-11-30). The screen's
+            // next audit judges what replaced it.
+            guard let element = issue.element, element.exists else { return true }
             let frame = element.frame
             let underBars = frame.intersects(navigationBar) || frame.intersects(tabBar) || frame.intersects(statusBar)
             let inNavigationBar = navigationBar.contains(frame)
