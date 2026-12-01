@@ -15,7 +15,7 @@ import XCTest
 /// Every launch brings the demo's script 20 s sooner (`-demoSkip 20`) and runs it 4 times
 /// faster than the wall clock (`-demoSpeed 4`): Camille's first message comes about 5 s in.
 /// What Lucie and Marc send with the stock app always reaches the radio (`-plainHeard`).
-class LichenUITest: XCTestCase {
+class LichenUITest: RunnerTestCase {
     private(set) var app = XCUIApplication()
 
     static var french: Bool { ProcessInfo.processInfo.environment["LICHEN_LANG"] == "fr" }

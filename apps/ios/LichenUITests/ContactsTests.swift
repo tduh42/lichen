@@ -47,8 +47,11 @@ final class ContactsTests: LichenUITest {
     /// use the new name, the node's own name stays under it; reset, her own name again.
     func testCT2_RenameAContact() {
         // At the wall clock's pace: her answer comes once Messages is on screen, not while her
-        // chat still is (no banner then).
-        launch(["-open", "Camille", "-quietDemo", "YES"], speed: 1, banners: true)
+        // chat still is (no banner then). She answers 20 s after the text reaches her, not 4:
+        // Marc's plain text, about 25 s in, shows a banner that XCTest waits behind (up to 15 s)
+        // before it taps back; with her answer at about 8 s, it came while her chat was still
+        // open, and no banner followed (CI, 2026-11-30, both tries).
+        launch(["-open", "Camille", "-quietDemo", "YES", "-answerAfter", "20"], speed: 1, banners: true)
         wait(keyButton, Self.camilleTimeout, "no session with Camille")
         let title = app.navigationBars.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Camille'")).firstMatch
         wait(title, 5, "no title button").tap()
