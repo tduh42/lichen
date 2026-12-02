@@ -4,10 +4,16 @@
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 type Client = Arc<Mutex<Option<TcpStream>>>;
+
+/// A mutex's guard, also when a thread panicked holding it (CLAUDE.md §3): the client is an
+/// option replaced whole, still usable.
+fn locked<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
 
 pub fn run(port: &str, listen: &str, verbose: bool) -> Result<(), String> {
     let mut serial = serialport::new(port, 115_200)
@@ -35,9 +41,7 @@ pub fn run(port: &str, listen: &str, verbose: bool) -> Result<(), String> {
                         if verbose {
                             println!("  <- {}", hex::encode(chunk));
                         }
-                        let mut guard = client
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        let mut guard = locked(&client);
                         if let Some(c) = guard.as_mut()
                             && c.write_all(chunk).is_err()
                         {
@@ -66,9 +70,7 @@ pub fn run(port: &str, listen: &str, verbose: bool) -> Result<(), String> {
         let Ok(writer) = stream.try_clone() else {
             continue;
         };
-        *client
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(writer);
+        *locked(&client) = Some(writer);
         let mut buf = [0u8; 512];
         loop {
             match stream.read(&mut buf) {

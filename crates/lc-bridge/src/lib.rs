@@ -4,12 +4,25 @@
 //!
 //! Async (tokio), unlike the IO-free core: the app runs it next to the core.
 
+// Outside tests, nothing panics on what it is given (CLAUDE.md §3): no unwrap, no panic; an
+// `expect` only for an invariant, its message saying which.
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::panic,
+        clippy::todo,
+        clippy::unimplemented,
+        clippy::dbg_macro
+    )
+)]
+
 mod tor;
 pub mod web;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime};
 
 use iroh::endpoint::{Connection, presets};
@@ -130,6 +143,13 @@ impl Default for Offers {
     }
 }
 
+/// A mutex's guard, also when a thread panicked holding it (CLAUDE.md §3): each lock here
+/// guards a map or an option replaced whole, which stays usable; skipping it instead dropped
+/// offers while answering that they were made.
+fn locked<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 /// Offered at `at` and not expired yet (a clock set back counts as fresh).
 fn fresh(at: SystemTime) -> bool {
     SystemTime::now()
@@ -174,22 +194,21 @@ impl Offers {
             }
             return Ok(h);
         }
-        if let Ok(mut m) = self.mem.lock() {
-            m.insert(
-                h,
-                Offered {
-                    bytes: Arc::new(bytes),
-                    at: SystemTime::now(),
-                },
-            );
-            m.retain(|_, o| fresh(o.at));
-            // Bounded: the oldest go first.
-            while m.len() > 1 && m.values().map(|o| o.bytes.len()).sum::<usize>() > MEM_MAX {
-                let Some(oldest) = m.iter().min_by_key(|(_, o)| o.at).map(|(k, _)| *k) else {
-                    break;
-                };
-                m.remove(&oldest);
-            }
+        let mut m = locked(&self.mem);
+        m.insert(
+            h,
+            Offered {
+                bytes: Arc::new(bytes),
+                at: SystemTime::now(),
+            },
+        );
+        m.retain(|_, o| fresh(o.at));
+        // Bounded: the oldest go first.
+        while m.len() > 1 && m.values().map(|o| o.bytes.len()).sum::<usize>() > MEM_MAX {
+            let Some(oldest) = m.iter().min_by_key(|(_, o)| o.at).map(|(k, _)| *k) else {
+                break;
+            };
+            m.remove(&oldest);
         }
         Ok(h)
     }
@@ -197,10 +216,11 @@ impl Offers {
     /// Whether any offer is still served. Expired ones on disk are removed on the way: nothing
     /// is served, or kept, past its week (§14.2).
     fn any_fresh(&self) -> bool {
-        let mem = self.mem.lock().is_ok_and(|mut m| {
+        let mem = {
+            let mut m = locked(&self.mem);
             m.retain(|_, o| fresh(o.at));
             !m.is_empty()
-        });
+        };
         let mut disk = false;
         if let Some(d) = &self.dir
             && let Ok(entries) = std::fs::read_dir(d)
@@ -218,9 +238,7 @@ impl Offers {
 
     /// No longer offered: gone from memory and disk.
     fn remove(&self, h: &Hash) {
-        if let Ok(mut m) = self.mem.lock() {
-            m.remove(h);
-        }
+        locked(&self.mem).remove(h);
         if let Some(p) = self.path(h) {
             let _ = std::fs::remove_file(p);
         }
@@ -230,7 +248,7 @@ impl Offers {
     /// removed). The file is not read here: it is checked against `h` while it is sent.
     async fn open(&self, h: &Hash) -> Option<Source> {
         let Some(p) = self.path(h) else {
-            let mut m = self.mem.lock().ok()?;
+            let mut m = locked(&self.mem);
             return match m.get(h) {
                 Some(o) if fresh(o.at) => Some(Source::Mem(o.bytes.clone())),
                 Some(_) => {
@@ -354,6 +372,26 @@ mod offers {
             );
         }
         assert_eq!(offers.serving.available_permits(), SERVING_MAX);
+    }
+
+    /// A thread that panicked holding the offers' lock does not lose the offers made after it:
+    /// the lock is recovered (CLAUDE.md §3), not skipped, which used to answer Ok with nothing
+    /// kept to serve.
+    #[tokio::test]
+    async fn a_poisoned_lock_keeps_offering() {
+        let o = Arc::new(Offers::default());
+        let held = o.clone();
+        let _ = std::thread::spawn(move || {
+            let _guard = held.mem.lock();
+            panic!("a thread dies holding the offers' lock");
+        })
+        .join();
+        assert!(o.mem.is_poisoned());
+        let h = o.put(b"photo".to_vec()).unwrap();
+        assert!(o.any_fresh(), "the offer was not kept");
+        assert!(o.open(&h).await.is_some(), "the offer is not served");
+        o.remove(&h);
+        assert!(o.open(&h).await.is_none(), "the offer was not withdrawn");
     }
 
     /// An offer expires after 7 days in memory too (recheck R11); offered again, it is back.
@@ -675,7 +713,7 @@ impl Bridge {
     }
 
     fn router(&self) -> Option<Router> {
-        self.iroh.lock().ok().and_then(|r| r.clone())
+        locked(&self.iroh).clone()
     }
 
     /// Starts the iroh endpoint (once); returns its endpoint id.
@@ -702,15 +740,13 @@ impl Bridge {
             )
             .spawn();
         let id = *router.endpoint().id().as_bytes();
-        if let Ok(mut r) = self.iroh.lock() {
-            *r = Some(router);
-        }
+        *locked(&self.iroh) = Some(router);
         Ok(id)
     }
 
     /// Stops the iroh endpoint ("Tor only").
     pub async fn stop_iroh(&self) {
-        let router = self.iroh.lock().ok().and_then(|mut r| r.take());
+        let router = locked(&self.iroh).take();
         if let Some(r) = router {
             let _ = r.shutdown().await;
         }

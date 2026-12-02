@@ -63,19 +63,20 @@ fn main() {
     let out = PathBuf::from(std::env::var("OUT_DIR").expect("cargo sets it"));
     println!("cargo:rerun-if-changed=codec2");
 
-    std::fs::create_dir_all(out.join("codec2")).expect("out dir");
+    std::fs::create_dir_all(out.join("codec2"))
+        .expect("OUT_DIR is writable: cargo made it for this build");
     std::fs::write(
         out.join("codec2/version.h"),
         "#define CODEC2_VERSION_MAJOR 1\n#define CODEC2_VERSION_MINOR 2\n\
          #define CODEC2_VERSION_PATCH 0\n#define CODEC2_VERSION \"1.2.0\"\n",
     )
-    .expect("version.h");
+    .expect("OUT_DIR is writable: cargo made it for this build");
 
     let mut build = cc::Build::new();
     for (file, name, tables) in CODEBOOKS {
         let c = codebook(&root.join("codebook"), name, tables);
         let path = out.join(file);
-        std::fs::write(&path, c).expect("codebook");
+        std::fs::write(&path, c).expect("OUT_DIR is writable: cargo made it for this build");
         build.file(path);
     }
     for s in SOURCES {
@@ -98,12 +99,13 @@ fn codebook(dir: &Path, name: &str, tables: &[&str]) -> String {
     );
     let mut dims = Vec::new();
     for (i, t) in tables.iter().enumerate() {
-        let text = std::fs::read_to_string(dir.join(format!("{t}.txt"))).expect("codebook table");
+        let text = std::fs::read_to_string(dir.join(format!("{t}.txt")))
+            .expect("each codebook table is vendored in lc-media/codec2/codebook");
         let numbers: Vec<f64> = text
             .lines()
             .map(|l| l.split('#').next().unwrap_or(""))
             .flat_map(str::split_whitespace)
-            .map(|n| n.parse().expect("a number"))
+            .map(|n| n.parse().expect("a codebook table holds numbers only"))
             .collect();
         let (k, m) = (numbers[0] as usize, numbers[1] as usize);
         let values = &numbers[2..2 + k * m];

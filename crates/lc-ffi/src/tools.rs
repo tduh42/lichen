@@ -397,10 +397,7 @@ impl UsbDecoder {
 
     /// The frames completed by `bytes`, in order (bytes outside frames are skipped).
     pub fn push(&self, bytes: Vec<u8>) -> Vec<Vec<u8>> {
-        let mut d = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut d = locked(&self.inner);
         let mut frames = Vec::new();
         for b in bytes {
             if d.push(b) {

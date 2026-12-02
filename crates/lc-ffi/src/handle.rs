@@ -19,8 +19,14 @@ impl std::fmt::Debug for LichenCore {
 
 impl LichenCore {
     pub(crate) fn lock(&self) -> MutexGuard<'_, Inner> {
-        self.inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        locked(&self.inner)
     }
+}
+
+/// A mutex's guard, also when a thread panicked holding it (CLAUDE.md §3). The panic already
+/// reached the app as an error (UniFFI catches it); what the lock guards stays usable: the
+/// store is transactional, the core's state is what it reported, the demo's is a script. So
+/// the app goes on, rather than failing every later call until it is killed.
+pub(crate) fn locked<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
