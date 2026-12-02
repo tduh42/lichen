@@ -9,7 +9,7 @@ use lc_core::fakenet::Net;
 use lc_core::{Chat, Content, Event, Fix, GroupId, Precision};
 use lc_meshcore::airtime::LoRaParams;
 
-use crate::LocationFix;
+use crate::{LocationFix, locked};
 
 /// The demo's places (Vercors): the refuge where Camille waits, the col Julien leaves from,
 /// and where the app's user stands.
@@ -85,17 +85,15 @@ async fn camille_serves() {
         )
         .await
         .ok();
-    if let Ok(mut s) = camille_offer().lock() {
+    {
+        let mut s = locked(camille_offer());
         s.hash = hash;
         s.size = size as u32;
         s.iroh = iroh;
     }
     // Serve for as long as the app runs; start Tor when the app asks.
     loop {
-        let wanted = camille_offer()
-            .lock()
-            .ok()
-            .and_then(|mut s| s.tor_wanted.take());
+        let wanted = locked(camille_offer()).tor_wanted.take();
         if let Some((state, cache)) = wanted {
             let limit = std::time::Duration::from_secs(180);
             let mut onion = None;
@@ -109,10 +107,9 @@ async fn camille_serves() {
             {
                 onion = Some(id);
             }
-            if let Ok(mut s) = camille_offer().lock() {
-                s.onion = onion;
-                s.tor_pending = false;
-            }
+            let mut s = locked(camille_offer());
+            s.onion = onion;
+            s.tor_pending = false;
         }
         tokio::time::sleep(std::time::Duration::from_secs(1)).await;
     }
@@ -663,11 +660,8 @@ impl Demo {
         let app_key = self.net.key(self.app);
         // Once her photo's preview went out and the bridge is up, Camille announces the full
         // resolution (one LoRa frame).
-        let offer = camille_offer()
-            .lock()
-            .ok()
-            .map(|s| s.clone())
-            .filter(|s| s.iroh.is_some() && !s.tor_pending);
+        let offer =
+            Some(locked(camille_offer()).clone()).filter(|s| s.iroh.is_some() && !s.tor_pending);
         if !self.announced
             && self.camille_full.is_some()
             && let Some(offer) = offer
@@ -938,10 +932,8 @@ impl DemoNetwork {
     /// Camille also offers her photo over Tor (the app has Tor on): she starts a Tor client
     /// in these folders, publishes her onion service, and announces once it is reachable.
     pub fn camille_over_tor(&self, state_dir: String, cache_dir: String) {
-        if let Ok(mut s) = camille_offer().lock()
-            && s.onion.is_none()
-            && !s.tor_pending
-        {
+        let mut s = locked(camille_offer());
+        if s.onion.is_none() && !s.tor_pending {
             s.tor_wanted = Some((state_dir.into(), cache_dir.into()));
             s.tor_pending = true;
         }
@@ -1168,10 +1160,7 @@ impl DemoNetwork {
     /// and Lucie's posts, Julien's first post. Their order is kept (`sooner`). Call right
     /// after `new`.
     pub fn skip_ahead(&self, seconds: u64) {
-        let mut d = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut d = locked(&self.inner);
         let skip = seconds * SEC;
         for (at, _) in &mut d.pending {
             *at = sooner(*at, skip);
@@ -1183,10 +1172,7 @@ impl DemoNetwork {
     /// 4, UI tests): the simulated network follows the app's clock, and the bots' phones keep
     /// the wall clock for what they write. Call right after `new`.
     pub fn set_speed(&self, speed: u32) {
-        let mut d = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut d = locked(&self.inner);
         d.speed = u64::from(speed.clamp(1, 4));
     }
 
@@ -1195,10 +1181,7 @@ impl DemoNetwork {
     /// advert stay, and the adverts in the radio's log (nothing on the air). Camille then answers in seconds instead of the minute or more the group's
     /// keys and her photo take on the air. Call right after `new`.
     pub fn quiet(&self) {
-        let mut d = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut d = locked(&self.inner);
         d.pending.retain(|(_, a)| {
             matches!(
                 a,
@@ -1215,10 +1198,7 @@ impl DemoNetwork {
     /// the people, and his MeshCore chat stays in Messages all the same (§15.8). Call right
     /// after `new`.
     pub fn marc_as_repeater(&self) {
-        let mut d = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut d = locked(&self.inner);
         let (app, marc) = (d.app, d.marc);
         let key = d.net.key(marc);
         d.net
@@ -1229,10 +1209,7 @@ impl DemoNetwork {
     /// without GPS, turns SOS on; the app and Camille hear him directly (radio geometry from the
     /// real distances) and Camille searches for him too. Call right after `new`.
     pub fn julien_sos(&self) {
-        let mut d = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut d = locked(&self.inner);
         d.julien_sos = true;
         let (app, camille, julien) = (d.app, d.camille, d.julien);
         for (node, at) in [(app, YOU), (camille, REFUGE), (julien, JULIEN_HURT)] {
@@ -1254,10 +1231,7 @@ impl DemoNetwork {
     /// Léa, standing next to the user, scans their group invitation `text` (debug
     /// `inviteDemo`, §10.5): her node comes up a few seconds later and asks to join.
     pub fn guest_scans(&self, text: String) {
-        let mut d = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut d = locked(&self.inner);
         d.guest();
         let at = d.net.now + 3 * SEC;
         d.pending.push((at, Action::GuestJoins(text)));
@@ -1266,10 +1240,7 @@ impl DemoNetwork {
     /// Léa's contact card (debug `contactDemo`, §4.7): her node comes up next to the user, and
     /// the app scans or pastes her code to add her.
     pub fn lea_card(&self) -> Option<String> {
-        let mut d = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut d = locked(&self.inner);
         let g = d.guest();
         let node = d.net.key(g);
         let identity = d.net.with_core_ref(g, |c| c.key().copied()).flatten()?;
@@ -1286,10 +1257,7 @@ impl DemoNetwork {
     /// Camille shows an invitation to a group of hers, "Refuge tonight", created for it (debug
     /// `-screen join`, §10.5): its QR code's text, once her node is up.
     pub fn camille_invite(&self) -> Option<String> {
-        let mut d = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut d = locked(&self.inner);
         let camille = d.camille;
         d.net
             .with_core(camille, |c, now| {
@@ -1309,20 +1277,14 @@ impl DemoNetwork {
     /// Camille also in SOS (at the refuge, with GPS) from `after_s` for `for_s` seconds: two
     /// incidents at once, one ending (debug `sosdemo2`).
     pub fn camille_sos(&self, after_s: u64, for_s: u64) {
-        let mut d = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut d = locked(&self.inner);
         d.camille_sos = Some((after_s * SEC, (after_s + for_s) * SEC));
     }
 
     /// The radio answers ERR to every transmit power change (debug `radioRefuses power`, §1.1):
     /// a setting the radio itself refuses, past the core's own checks. Call right after `new`.
     pub fn refuse_tx_power(&self) {
-        let mut d = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut d = locked(&self.inner);
         d.refuse_power = true;
     }
 
@@ -1342,10 +1304,7 @@ impl DemoNetwork {
             "name" => cmd::SET_ADVERT_NAME,
             _ => return,
         };
-        let mut d = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut d = locked(&self.inner);
         let app = d.app;
         if let Some(n) = d.net.nodes.get_mut(app) {
             n.settings.ignore = Some(code);
@@ -1356,10 +1315,7 @@ impl DemoNetwork {
     /// all at once (debug `radioSlow`, D-9): a busy radio whose settings are not read yet.
     /// Call right after `new`.
     pub fn hold_replies(&self, seconds: u64) {
-        let mut d = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut d = locked(&self.inner);
         d.hold_until = seconds * SEC;
     }
 
@@ -1367,10 +1323,7 @@ impl DemoNetwork {
     /// 4 (debug `answerAfter`, UI tests): room for what the user does before the answer is
     /// written, however slow the machine (CT-10 blocks Camille first). Call right after `new`.
     pub fn answer_after(&self, seconds: u64) {
-        let mut d = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut d = locked(&self.inner);
         d.answer_after = seconds * SEC;
     }
 
@@ -1383,10 +1336,7 @@ impl DemoNetwork {
     /// that came by the air would have had it), and when nothing was lost, nothing at all.
     /// Call right after `new`.
     pub fn plain_heard(&self) {
-        let mut d = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut d = locked(&self.inner);
         d.plain_heard = true;
     }
 
@@ -1396,10 +1346,7 @@ impl DemoNetwork {
     /// on; their 1-byte hashes stay clear of the simulated nodes', so nothing on the air is
     /// taken for theirs. At most 300 (the radio's table holds 350). Call right after `new`.
     pub fn many_contacts(&self, count: u32) {
-        let mut d = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut d = locked(&self.inner);
         let app = d.app;
         let taken: Vec<u8> = (0..d.net.nodes.len()).map(|i| d.net.key(i)[0]).collect();
         let (mut added, mut n) = (0u32, 0u32);
@@ -1421,10 +1368,7 @@ impl DemoNetwork {
     /// The radio's GPS is on but has no fix (debug `radioNoFix`, B-user-2): indoors, it
     /// reports no position (0, 0) until the app gives its adverts one. Call right after `new`.
     pub fn gps_without_fix(&self) {
-        let mut d = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut d = locked(&self.inner);
         let app = d.app;
         if let Some(n) = d.net.nodes.get_mut(app) {
             n.settings.gps = Some(true);
@@ -1435,18 +1379,12 @@ impl DemoNetwork {
     /// The last advert the radio was asked to send: flooded (true) or zero-hop (false); `None`
     /// before any (tests: what the radio received, B-user-4).
     pub fn last_advert(&self) -> Option<bool> {
-        self.inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .last_advert
+        locked(&self.inner).last_advert
     }
 
     /// A frame from the app to its (simulated) companion.
     pub fn write(&self, frame: Vec<u8>, now_ms: u64) {
-        let mut d = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut d = locked(&self.inner);
         d.advance(now_ms);
         if frame.first() == Some(&lc_meshcore::codes::cmd::SEND_SELF_ADVERT) {
             d.last_advert = Some(frame.get(1) == Some(&1));
@@ -1475,10 +1413,7 @@ impl DemoNetwork {
 
     /// Advances the simulation to `now_ms` and returns the companion's frames for the app.
     pub fn read(&self, now_ms: u64) -> Vec<Vec<u8>> {
-        let mut d = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut d = locked(&self.inner);
         d.advance(now_ms);
         if d.net.now < d.hold_until {
             return Vec::new();

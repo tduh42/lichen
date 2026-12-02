@@ -5,6 +5,20 @@
 //! [`fakenet`] simulates a small MeshCore network (companions and repeaters, half duplex,
 //! losses, collisions, duplicate filters) to test the whole stack without radios.
 
+// Outside tests, nothing panics on what it is given (CLAUDE.md §3): no unwrap, no expect, no
+// panic; an invariant is carried by the types (a match, `let … else`).
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::todo,
+        clippy::unimplemented,
+        clippy::dbg_macro
+    )
+)]
+
 pub mod backup;
 pub mod budget;
 pub mod cipher;

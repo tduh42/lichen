@@ -67,6 +67,7 @@ Everything is **IO-free**: time (ms) and randomness are injected, state machines
 ## 3. Code rules
 
 - `no_std` crates: no allocation, no floats, `#![forbid(unsafe_code)]`; clippy `deny(unwrap_used, expect_used, indexing_slicing, panic)` outside tests.
+- std crates (`lc-core`, `lc-ffi` with its demo network, `lc-bridge`, `lc-media`, `lc-cli`): clippy `deny(unwrap_used, panic, todo, unimplemented, dbg_macro)` outside tests, and `expect_used` too in `lc-core`: a panic there is an app crash. What comes from outside (radio, store, peers, files, the apps) returns or logs an error; an invariant is carried by the types in `lc-core` (a match, `let … else`), elsewhere by an `expect` whose message states it. A mutex is taken through the crate's `locked()`, which recovers from poisoning (`PoisonError::into_inner`): the panic already reached the app as an error (UniFFI catches it) and what a lock guards stays usable (the store is transactional, a map or an option is replaced whole), so the app goes on instead of failing every later call.
 - The only `unsafe` code is `crates/lc-media/src/codec2_c.rs`, the FFI to the vendored Codec2 (ADR-0012); keep it there, fuzzed.
 - **Hardened parsers**: zero-copy, never panic on external input; one `cargo-fuzz` target per decoder, created together with it.
 - **Nothing is interpreted before the AEAD tag is verified**, except the 7-byte header (which is in the AAD).

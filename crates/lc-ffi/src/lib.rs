@@ -4,6 +4,19 @@
 //! `poll_companion` returns to the companion (BLE or USB), calls `tick` at `next_wakeup`, and
 //! reads events. Keys and ids cross the boundary as byte arrays.
 
+// Outside tests, nothing panics on what it is given (CLAUDE.md §3): no unwrap, no panic; an
+// `expect` only for an invariant, its message saying which.
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::panic,
+        clippy::todo,
+        clippy::unimplemented,
+        clippy::dbg_macro
+    )
+)]
+
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
