@@ -8,7 +8,8 @@ import Foundation
 /// 1. Labels give way before markers, and never cover another marker's icon, a label already
 ///    placed or the map's controls: in priority order, each tries below its icon, above, right,
 ///    left (`Spot`), and takes the first free spot; with none free, it is not drawn (still read,
-///    and shown in the spread).
+///    and shown in the spread). The route's lines are a soft obstacle: a label takes the first
+///    spot free of them too, else the first free of the rest; no label hides for a line.
 /// 2. Icons that overlap form a stack, its top the marker of highest priority.
 /// 3. A tap on a stack zooms to fit it, or spreads it in place when its members are at about the
 ///    same place (`samePlaceZoom`).
@@ -77,6 +78,38 @@ enum MarkerStacks {
         }
     }
 
+    /// A leg of the route shown, as drawn on screen: a label keeps off it when it can.
+    struct Segment {
+        var a: CGPoint
+        var b: CGPoint
+        /// How far its stroke reaches from its axis: half its width, plus 1.
+        var reach: CGFloat = 3
+
+        /// Whether it crosses `rect`: the segment clipped against the rectangle grown by its
+        /// reach (Liang–Barsky).
+        func crosses(_ rect: CGRect) -> Bool {
+            let r = rect.insetBy(dx: -reach, dy: -reach)
+            if r.contains(a) || r.contains(b) { return true }
+            let dx = b.x - a.x, dy = b.y - a.y
+            var t0: CGFloat = 0, t1: CGFloat = 1
+            for (p, q) in [(-dx, a.x - r.minX), (dx, r.maxX - a.x), (-dy, a.y - r.minY), (dy, r.maxY - a.y)] {
+                if p == 0 {
+                    if q < 0 { return false }
+                    continue
+                }
+                let t = q / p
+                if p < 0 {
+                    if t > t1 { return false }
+                    t0 = max(t0, t)
+                } else {
+                    if t < t0 { return false }
+                    t1 = min(t1, t)
+                }
+            }
+            return t0 <= t1
+        }
+    }
+
     struct Layout: Equatable {
         /// Each stack of two or more, its top first.
         var stacks: [[String]]
@@ -118,31 +151,35 @@ enum MarkerStacks {
 
     /// The labels of what is drawn (each stack's top, everything alone), in order: under the
     /// icon of one placed before it, none; else the first spot that covers no other drawn icon,
-    /// no label placed and none of `controls`; none free, none.
-    static func labels(_ drawn: [Marker], controls: [CGRect] = []) -> [String: Spot] {
+    /// no label placed, none of `controls` and crosses none of `lines`; else the first free of
+    /// all but the lines; none free, none.
+    static func labels(_ drawn: [Marker], controls: [CGRect] = [], lines: [Segment] = []) -> [String: Spot] {
         let all = ordered(drawn)
         var placed: [CGRect] = []
         var spots: [String: Spot] = [:]
         for (i, m) in all.enumerated() where m.label != nil {
             if all[..<i].contains(where: { $0.icon.intersects(m.icon) }) { continue }
             let others = all.filter { $0.id != m.id }.map(\.drawn)
-            for spot in Spot.allCases {
-                guard let r = m.label(at: spot) else { continue }
-                if others.contains(where: { $0.intersects(r) }) || placed.contains(where: { $0.intersects(r) })
-                    || controls.contains(where: { $0.intersects(r) }) { continue }
+            func free(_ r: CGRect) -> Bool {
+                !others.contains { $0.intersects(r) } && !placed.contains { $0.intersects(r) }
+                    && !controls.contains { $0.intersects(r) }
+            }
+            let spot = Spot.allCases.first { spot in
+                m.label(at: spot).map { r in free(r) && !lines.contains { $0.crosses(r) } } ?? false
+            } ?? Spot.allCases.first { spot in m.label(at: spot).map(free) ?? false }
+            if let spot, let r = m.label(at: spot) {
                 placed.append(r)
                 spots[m.id] = spot
-                break
             }
         }
         return spots
     }
 
     /// The stacks, then the labels of what is drawn.
-    static func layout(_ markers: [Marker], controls: [CGRect] = []) -> Layout {
+    static func layout(_ markers: [Marker], controls: [CGRect] = [], lines: [Segment] = []) -> Layout {
         let groups = stacks(markers)
         return Layout(stacks: groups.filter { $0.count > 1 }.map { $0.map(\.id) },
-                      labels: labels(groups.map { $0[0] }, controls: controls))
+                      labels: labels(groups.map { $0[0] }, controls: controls, lines: lines))
     }
 
     // MARK: A tap on a stack

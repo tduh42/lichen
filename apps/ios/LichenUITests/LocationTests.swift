@@ -239,6 +239,28 @@ final class LocationTests: LichenUITest {
         keep("mp-sos-not-faded")
     }
 
+    // MARK: ST-9, the Map at large text
+
+    /// ST-9 (B-ios-34): at Accessibility L the Map's bar takes two rows, SOS above Positions |
+    /// Locate; the fit to everyone, once Camille's position comes, keeps her and us below it.
+    func testST9_MapFitClearsTheBarAtLargeText() {
+        launch(["-tab", "map", "-demoClock", "YES",
+                "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityL"])
+        let camille = personOnMap("Camille")
+        waitDemo(camille, 240, "no Camille on the map")
+        // The fit's camera (0.6 s) and the markers laid out again.
+        pause(3)
+        let sos = wait(app.buttons["mapBar.sos"], 5, "no SOS button")
+        let modes = [app.buttons["mapBar.positions"], app.buttons["mapBar.locate"]].filter(\.exists)
+        let bar = modes.reduce(sos.frame) { $0.union($1.frame) }
+        XCTAssertGreaterThan(bar.height, 80, "the bar is not on two rows: \(bar)")
+        let me = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'marker' AND label == %@", tr("You"))).firstMatch
+        for (name, marker) in [("Camille", camille), ("you", me)] where marker.exists {
+            XCTAssertFalse(marker.frame.intersects(bar), "\(name) under the bar: \(marker.frame), the bar \(bar)")
+        }
+        keep("map-large-text")
+    }
+
     // MARK: MP-8, markers that overlap
 
     /// A stack on the map, read as its top and the others: "Camille and 1 more: Refuge board".
@@ -272,6 +294,12 @@ final class LocationTests: LichenUITest {
         button(tr("Close the route")).tap()
         // Folded again: the stack, after a tap on the map.
         wait(refuge, 10, "the stack did not fold back")
+        // Spread again, then folded by a pan (from an empty part of the map).
+        refuge.tap()
+        wait(marker("Camille"), 5, "the stack did not spread again")
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.42))
+            .press(forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.47)))
+        wait(refuge, 10, "a pan did not fold the stack back")
     }
 
     /// MP-8: with crest's route shown, the faded Refuge board's label no longer sits under the
