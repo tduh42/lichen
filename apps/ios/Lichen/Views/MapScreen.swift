@@ -23,6 +23,9 @@ struct MapScreen: View {
     @State private var hiddenLegs: [Int] = []
     /// The controls over the map (window coordinates): no marker's label under them (MP-8).
     @State private var controls: [CGRect] = []
+    /// The bottom of the SOS button and the modes (window), one row or two: the map's fits keep
+    /// everyone below it (B-ios-34).
+    @State private var barBottom: CGFloat = 0
 
     private var locating: Bool { model.mapMode == .locate }
 
@@ -45,7 +48,7 @@ struct MapScreen: View {
                     }, focus: focus, route: route, onSelect: { id in
                         // A node tapped: its route (§16.3).
                         if id.hasPrefix("n:"), let key = Data(hex: String(id.dropFirst(2))) { model.mapRouteTo = key }
-                    }, onHiddenChips: { hiddenLegs = $0 }, controls: controls)
+                    }, onHiddenChips: { hiddenLegs = $0 }, controls: controls, topBar: barBottom)
                 }
                 .ignoresSafeArea(edges: .top)
                 VStack(spacing: 8) {
@@ -125,6 +128,7 @@ struct MapScreen: View {
                 sosButton.mapControl()
                 modePicker.mapControl()
             }
+            .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY } action: { barBottom = $0 }
             mapButtons.mapControl()
         }
         // It grows with the text up to xxxLarge (about 1.3 times), then stops: beyond, the modes

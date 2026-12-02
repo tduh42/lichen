@@ -61,6 +61,57 @@ final class MarkerStacksTests: XCTestCase {
         }
     }
 
+    // MARK: Labels keep off the route's lines (rule.md, Amendment 2)
+
+    private func segment(_ x1: CGFloat, _ y1: CGFloat, _ x2: CGFloat, _ y2: CGFloat) -> MarkerStacks.Segment {
+        MarkerStacks.Segment(a: CGPoint(x: x1, y: y1), b: CGPoint(x: x2, y: y2))
+    }
+
+    private typealias LineCase = (markers: [MarkerStacks.Marker], lines: [MarkerStacks.Segment], labels: [String: MarkerStacks.Spot])
+
+    private var lineFixtures: [String: LineCase] {
+        [
+            // The line under it: the label goes above.
+            "F11": ([marker("A", .person, 100, 100)], [segment(0, 130, 200, 130)], ["A": .above]),
+            // Every spot crosses a line: the first spot free of the hard obstacles, below.
+            "F12": ([marker("A", .person, 100, 100)],
+                    [segment(0, 130, 200, 130), segment(0, 70, 200, 70), segment(50, 0, 50, 200), segment(150, 0, 150, 200)],
+                    ["A": .below]),
+            // Below crosses the line, above is under N's icon: right; N above.
+            "F13": ([marker("A", .person, 100, 100), marker("N", .heardNode, 100, 55)], [segment(0, 130, 200, 130)],
+                    ["A": .right, "N": .above]),
+        ]
+    }
+
+    func testMP8_LinesAreSoft() {
+        for (name, f) in lineFixtures.sorted(by: { $0.key < $1.key }) {
+            XCTAssertEqual(MarkerStacks.layout(f.markers, lines: f.lines).labels, f.labels, "\(name)")
+        }
+    }
+
+    /// F14: the markers' and the lines' order changes nothing.
+    func testMP8_LinesInAnyOrder() {
+        var generator = SeededGenerator(seed: 14)
+        for (name, f) in lineFixtures {
+            XCTAssertEqual(MarkerStacks.layout(f.markers.reversed(), lines: f.lines.reversed()).labels, f.labels, "\(name): reversed")
+            for _ in 0..<5 {
+                XCTAssertEqual(MarkerStacks.layout(f.markers.shuffled(using: &generator), lines: f.lines.shuffled(using: &generator)).labels,
+                               f.labels, "\(name): shuffled")
+            }
+        }
+    }
+
+    /// A segment crosses a box it passes through or reaches with its stroke, not one it passes by.
+    func testMP8_SegmentCrosses() {
+        let box = CGRect(x: 100, y: 100, width: 40, height: 20)
+        XCTAssertTrue(segment(0, 110, 300, 110).crosses(box), "through")
+        XCTAssertTrue(segment(90, 0, 160, 200).crosses(box), "diagonally through")
+        XCTAssertTrue(segment(0, 98, 300, 98).crosses(box), "its stroke reaches the box")
+        XCTAssertFalse(segment(0, 90, 300, 90).crosses(box), "passes above")
+        XCTAssertFalse(segment(0, 0, 90, 90).crosses(box), "ends before")
+        XCTAssertTrue(segment(110, 105, 120, 108).crosses(box), "inside")
+    }
+
     /// The map's controls take no label: one under a bar goes above, between two bars to the
     /// right, then the left; boxed in, none.
     func testMP8_Controls() {
@@ -73,8 +124,9 @@ final class MarkerStacksTests: XCTestCase {
         XCTAssertEqual(MarkerStacks.layout(a, controls: [CGRect(x: 0, y: 0, width: 400, height: 400)]).labels, [:])
     }
 
-    /// On random maps: no label covers another drawn icon, another label or a control, and
-    /// none is drawn for a marker under the icon of one above it.
+    /// On random maps: no label covers another drawn icon, another label or a control, none is
+    /// drawn for a marker under the icon of one above it, and one crosses a route's line only
+    /// when every spot free of the rest crosses one too.
     func testMP8_LabelsCoverNothing() {
         var g = SeededGenerator(seed: 42)
         let kinds: [MarkerStacks.Priority] = [.sos, .stop, .me, .person, .place, .heardNode, .node]
@@ -85,7 +137,11 @@ final class MarkerStacksTests: XCTestCase {
                               label: k != .me, faded: Int.random(in: 0..<4, using: &g) == 0)
             }
             let controls = [CGRect(x: 0, y: 0, width: 300, height: CGFloat.random(in: 0...60, using: &g))]
-            let layout = MarkerStacks.layout(markers, controls: controls)
+            let lines = (0..<Int.random(in: 0...4, using: &g)).map { _ in
+                segment(.random(in: 0...300, using: &g), .random(in: 0...300, using: &g),
+                        .random(in: 0...300, using: &g), .random(in: 0...300, using: &g))
+            }
+            let layout = MarkerStacks.layout(markers, controls: controls, lines: lines)
             let under = Set(layout.stacks.flatMap { $0.dropFirst() })
             let drawn = MarkerStacks.ordered(markers.filter { !under.contains($0.id) })
             var placed: [(String, CGRect)] = []
@@ -97,6 +153,13 @@ final class MarkerStacksTests: XCTestCase {
                 }
                 for (id, p) in placed { XCTAssertFalse(p.intersects(r), "\(round): \(m.id)'s label covers \(id)'s") }
                 XCTAssertFalse(controls.contains { $0.intersects(r) }, "\(round): \(m.id)'s label under a control")
+                if lines.contains(where: { $0.crosses(r) }) {
+                    let clear = MarkerStacks.Spot.allCases.compactMap { m.label(at: $0) }.first { c in
+                        !drawn.contains { $0.id != m.id && $0.icon.intersects(c) } && !placed.contains { $0.1.intersects(c) }
+                            && !controls.contains { $0.intersects(c) } && !lines.contains { $0.crosses(c) }
+                    }
+                    XCTAssertNil(clear, "\(round): \(m.id)'s label on a line, with a spot clear of everything")
+                }
                 placed.append((m.id, r))
             }
         }

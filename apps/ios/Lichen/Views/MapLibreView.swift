@@ -121,6 +121,16 @@ struct MapLibreView: UIViewRepresentable {
     /// The controls over the map (SOS, the modes, its buttons), in the window: no marker's label
     /// goes under them (MP-8).
     var controls: [CGRect] = []
+    /// The bottom of the Map's top bar (SOS and the modes, on one row or two), in the window: the
+    /// fits keep everyone below it, whatever the text size (B-ios-34). 0 until measured.
+    var topBar: CGFloat = 0
+
+    /// The top margin of a fit: the bar's bottom on the map and `clearance` (half a marker and
+    /// some room); before the bar is measured, `insets.top` (140 pt with 28) as at the default size.
+    func fitTop(_ map: MLNMapView, clearance: CGFloat = 28) -> CGFloat {
+        guard topBar > 0 else { return insets.top - 28 + clearance }
+        return max(map.convert(CGPoint(x: 0, y: topBar), from: nil).y, 0) + clearance
+    }
 
     func makeUIView(context: Context) -> MapContainer {
         let map = MLNMapView(frame: .zero, styleURL: style.url)
@@ -161,6 +171,13 @@ struct MapLibreView: UIViewRepresentable {
         c.applyRoute(route, to: map)
         if c.recenter != recenter {
             c.recenter = recenter
+            c.fittedBelow = topBar
+            c.moved = false
+            fit(map)
+        } else if recenter > 0, !c.moved, abs(c.fittedBelow - topBar) > 1 {
+            // The bar measured, or of another height (the text size), since the map fitted
+            // everyone, and nobody moved it since: fitted again, below the bar.
+            c.fittedBelow = topBar
             fit(map)
         }
         if let focus, c.focus != focus.version {
@@ -206,11 +223,16 @@ struct MapLibreView: UIViewRepresentable {
         let bounds = MLNCoordinateBounds(sw: sw, ne: ne)
         // Below the top buttons; the sharing panel is outside the map's frame already.
         // Labels are up to ~180 pt wide, centred on their marker.
-        let camera = map.cameraThatFitsCoordinateBounds(bounds, edgePadding: insets)
+        var padding = insets
+        padding.top = fitTop(map)
+        let camera = map.cameraThatFitsCoordinateBounds(bounds, edgePadding: padding)
         // Never closer than street level: two people side by side stay in context.
         let maxAltitude = MLNAltitudeForZoomLevel(15, camera.pitch, bounds.sw.latitude, map.frame.size)
         camera.altitude = max(camera.altitude, maxAltitude)
-        map.setCamera(camera, withDuration: 0.6, animationTimingFunction: nil)
+        // The padding again: the fitted camera only zooms by it, its centre that of the bounds,
+        // which put them in the middle of the whole map, as much under the bar as above the
+        // panel (B-ios-34); with it, in the middle of what the padding leaves.
+        map.setCamera(camera, withDuration: 0.6, animationTimingFunction: nil, edgePadding: padding, completionHandler: nil)
     }
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
@@ -219,6 +241,10 @@ struct MapLibreView: UIViewRepresentable {
         var parent: MapLibreView
         var style: MapStyle?
         var recenter = 0
+        /// The bar's bottom (`topBar`) the last fit kept below; a gesture since then (`moved`):
+        /// the map is the user's, not fitted again.
+        var fittedBelow: CGFloat = 0
+        var moved = false
         var focus: Int?
         private var annotations: [String: ItemAnnotation] = [:]
         private var circles: [String: (MLNPolygon, Double, Double, Double)] = [:]
@@ -227,6 +253,8 @@ struct MapLibreView: UIViewRepresentable {
         private var ellipses: [MLNPolyline] = []
         private var ellipseWidths: [ObjectIdentifier: CGFloat] = [:]
         private static let heatId = "lichen-search-heat"
+        /// A route's legs, drawn this wide (pt).
+        static let legWidth: CGFloat = 4
         private var drawnRoute: MapRoute?
         private var routeLayers = 0
         private var fittedRoute: String?
@@ -335,6 +363,17 @@ struct MapLibreView: UIViewRepresentable {
             return out
         }
 
+        /// The legs of the route shown, as drawn on screen (4 pt wide): labels keep off them
+        /// when they can (rule.md, Amendment 2).
+        @MainActor
+        private func lines(on map: MLNMapView) -> [MarkerStacks.Segment] {
+            (drawnRoute?.lines ?? []).map { l in
+                MarkerStacks.Segment(a: map.convert(CLLocationCoordinate2D(latitude: l.fromLat, longitude: l.fromLon), toPointTo: map),
+                                     b: map.convert(CLLocationCoordinate2D(latitude: l.toLat, longitude: l.toLon), toPointTo: map),
+                                     reach: Self.legWidth / 2 + 1)
+            }
+        }
+
         /// The stacks and labels worked out again (the camera stopped, the items changed): the
         /// tops drawn with their count, the others hidden under them, each label on the first
         /// free side of its icon or not drawn; a spread stack's members on their ring.
@@ -345,6 +384,7 @@ struct MapLibreView: UIViewRepresentable {
             if let s = spread, !s.allSatisfy({ annotations[$0] != nil }) { spread = nil }
             let spreadSet = Set(spread ?? [])
             let controls = controls(on: map)
+            let lines = lines(on: map)
             let groups = MarkerStacks.stacks(annotations.values.filter { !spreadSet.contains($0.item.id) }
                 .map { box($0, at: points[$0.item.id] ?? .zero) })
             // Each stack's top as drawn: its "+N" label, its deck and count.
@@ -352,7 +392,7 @@ struct MapLibreView: UIViewRepresentable {
                 guard g.count > 1, let a = annotations[g[0].id] else { return g[0] }
                 return box(a, at: points[a.item.id] ?? .zero, more: g.count - 1)
             }
-            var spots = MarkerStacks.labels(drawn, controls: controls)
+            var spots = MarkerStacks.labels(drawn, controls: controls, lines: lines)
             // Spread: each member on the ring around the top's place, labelled by the same rule;
             // one with no free side still shows its label, under it: the spread is where they read.
             var ring: [String: CGVector] = [:]
@@ -366,7 +406,7 @@ struct MapLibreView: UIViewRepresentable {
                     ring[id] = CGVector(dx: at.x - p.x, dy: at.y - p.y)
                     boxes.append(box(a, at: at))
                 }
-                let placed = MarkerStacks.labels(boxes, controls: controls)
+                let placed = MarkerStacks.labels(boxes, controls: controls, lines: lines)
                 for b in boxes where b.label != nil { spots[b.id] = placed[b.id] ?? .below }
             }
             stacks = Dictionary(uniqueKeysWithValues: groups.filter { $0.count > 1 }.map { ($0[0].id, $0.map(\.id)) })
@@ -463,9 +503,9 @@ struct MapLibreView: UIViewRepresentable {
             if MarkerStacks.tap(points, zoom: map.zoomLevel) == .zoom {
                 let xs = points.map(\.x), ys = points.map(\.y)
                 let minX = xs.min() ?? first.x, maxX = xs.max() ?? first.x, minY = ys.min() ?? first.y, maxY = ys.max() ?? first.y
-                let i = parent.insets
+                let i = parent.insets, top = parent.fitTop(map)
                 let room = min((map.bounds.width - i.left - i.right) / (maxX - minX + MarkerStacks.icon),
-                               (map.bounds.height - i.top - i.bottom) / (maxY - minY + MarkerStacks.icon))
+                               (map.bounds.height - top - i.bottom) / (maxY - minY + MarkerStacks.icon))
                 let zoom = min(map.zoomLevel + log2(max(room, 1)), MarkerStacks.samePlaceZoom)
                 if zoom > map.zoomLevel + 0.05 {
                     let middle = map.convert(CGPoint(x: (minX + maxX) / 2, y: (minY + maxY) / 2), toCoordinateFrom: map)
@@ -513,9 +553,15 @@ struct MapLibreView: UIViewRepresentable {
             true
         }
 
-        func mapView(_ mapView: MLNMapView, regionWillChangeAnimated animated: Bool) {
-            // Panning or zooming folds a spread stack back.
-            MainActor.assumeIsolated { foldSpread(mapView) }
+        func mapView(_ mapView: MLNMapView, regionWillChangeWith reason: MLNCameraChangeReason, animated: Bool) {
+            // Panning or zooming folds a spread stack back; a gesture makes the map the user's
+            // (not fitted again when the bar changes).
+            let gestures: MLNCameraChangeReason = [.gesturePan, .gesturePinch, .gestureRotate, .gestureZoomIn,
+                                                   .gestureZoomOut, .gestureOneFingerZoom, .gestureTilt]
+            MainActor.assumeIsolated {
+                if !reason.isDisjoint(with: gestures) { moved = true }
+                foldSpread(mapView)
+            }
         }
 
         @MainActor
@@ -605,7 +651,8 @@ struct MapLibreView: UIViewRepresentable {
             chips.show(route?.lines ?? [])
             guard let route else {
                 fittedRoute = nil
-                layoutChips(map)
+                // The labels back where the legs kept them from (relayout places the chips too).
+                relayout(map)
                 return
             }
             for (i, line) in route.lines.enumerated() {
@@ -616,7 +663,7 @@ struct MapLibreView: UIViewRepresentable {
                 style.addSource(source)
                 let layer = MLNLineStyleLayer(identifier: "lichen-route-\(i)", source: source)
                 layer.lineColor = NSExpression(forConstantValue: line.color)
-                layer.lineWidth = NSExpression(forConstantValue: 4)
+                layer.lineWidth = NSExpression(forConstantValue: Self.legWidth)
                 layer.lineCap = NSExpression(forConstantValue: line.dashed ? "butt" : "round")
                 if line.dashed { layer.lineDashPattern = NSExpression(forConstantValue: [2, 1.5]) }
                 style.addLayer(layer)
@@ -633,11 +680,12 @@ struct MapLibreView: UIViewRepresentable {
                         ne.latitude = max(ne.latitude, lat); ne.longitude = max(ne.longitude, lon)
                     }
                 }
-                let camera = map.cameraThatFitsCoordinateBounds(MLNCoordinateBounds(sw: sw, ne: ne),
-                                                                edgePadding: UIEdgeInsets(top: 160, left: 70, bottom: 90, right: 70))
-                map.setCamera(camera, withDuration: 0.6, animationTimingFunction: nil)
+                let padding = UIEdgeInsets(top: parent.fitTop(map, clearance: 48), left: 70, bottom: 90, right: 70)
+                let camera = map.cameraThatFitsCoordinateBounds(MLNCoordinateBounds(sw: sw, ne: ne), edgePadding: padding)
+                map.setCamera(camera, withDuration: 0.6, animationTimingFunction: nil, edgePadding: padding, completionHandler: nil)
             }
-            layoutChips(map)
+            // The labels kept off the new legs (relayout places the chips too).
+            relayout(map)
         }
 
         /// Puts each leg's chip along it, as near its middle as is free of the markers and their
